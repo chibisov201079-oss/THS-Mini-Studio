@@ -22,7 +22,7 @@
  function clearVideo(v){v.pause();v.removeAttribute('src');v.load()}
  function createMediaStore(){
   let serial=0,disposed=false;const records=new Map();
-  async function importMedia(file,{signal}={}){
+  async function importMedia(file,{signal,restoreId}={}){
    check(signal);if(disposed)throw Error('Хранилище закрыто');if(!file||!(file.size>0))throw Error('Файл пуст');
    const url=URL.createObjectURL(file);let img,v,record;
    try{
@@ -36,13 +36,34 @@
      record={kind:'video',durationMs,width:v.videoWidth,height:v.videoHeight,poster};
     }
     check(signal);if(disposed)throw abortError();
-    const mediaId='media-'+(++serial)+'-'+Math.random().toString(36).slice(2,9);
+    const mediaId=restoreId||'media-'+(++serial)+'-'+Math.random().toString(36).slice(2,9);
+    if(typeof mediaId!=='string'||!mediaId||records.has(mediaId))throw Error('Повтор ID медиа');
     const item={...record,mediaId,name:file.name,url,file};records.set(mediaId,item);
     const {kind,durationMs,width,height,poster}=item;return {mediaId,name:file.name,kind,durationMs,width,height,poster};
    }catch(e){URL.revokeObjectURL(url);throw e}finally{if(v)clearVideo(v)}
   }
   function remove(id){const m=records.get(id);if(m){URL.revokeObjectURL(m.url);records.delete(id)}}
-  return Object.freeze({importMedia,get:id=>records.get(id),remove,dispose(){disposed=true;for(const id of records.keys())remove(id)}});
+  function files(ids){return [...new Set(ids)].map(id=>{const r=records.get(id);if(!r)throw Error('Исходник отсутствует: '+id);return {mediaId:id,kind:r.kind,durationMs:r.durationMs,width:r.width,height:r.height,file:r.file}})}
+  function detach(){const list=[...records.values()];records.clear();return list}
+  async function prepareRestore(entries,{signal}={}){
+   check(signal);if(disposed)throw abortError();if(!Array.isArray(entries)||entries.length>100)throw Error('Неверный список исходников');
+   const staged=createMediaStore(),metadata=[];let finished=false;
+   try{
+    for(const e of entries){
+     check(signal);if(typeof e?.mediaId!=='string'||!e.mediaId||!e.file||typeof e.file.name!=='string')throw Error('Неверный исходник');
+     const decoded=await staged.importMedia(e.file,{signal,restoreId:e.mediaId});
+     if(decoded.kind!==e.kind||decoded.durationMs!==e.durationMs||decoded.width!==e.width||decoded.height!==e.height)throw Error('Метаданные исходника изменились: '+e.file.name);
+     metadata.push(decoded);
+    }
+    return {metadata,commit(){
+     if(finished||disposed||signal?.aborted)throw abortError();
+     finished=true;const incoming=staged.detach();
+     for(const id of records.keys())remove(id);
+     for(const r of incoming)records.set(r.mediaId,r);
+    },dispose(){if(!finished){finished=true;staged.dispose()}}};
+   }catch(e){staged.dispose();throw e}
+  }
+  return Object.freeze({importMedia,get:id=>records.get(id),files,prepareRestore,detach,remove,dispose(){disposed=true;for(const id of records.keys())remove(id)}});
  }
  function drawCover(ctx,source,w,h){
   const sw=source.videoWidth||source.naturalWidth,sh=source.videoHeight||source.naturalHeight;if(!sw||!sh)throw Error('Кадр не готов');
@@ -83,7 +104,7 @@
   }
   async function ready(slot,layer,record,signal,play){
    check(signal);const v=slot.v;
-   if(slot.mediaId!==layer.mediaId){mute(slot);slot.mediaId=layer.mediaId;v.src=record.url;v.load()}
+   if(slot.mediaId!==layer.mediaId||slot.url!==record.url){mute(slot);slot.mediaId=layer.mediaId;slot.url=record.url;v.src=record.url;v.load()}
    await waitFor(v,['loadedmetadata','loadeddata','canplay','seeked'],()=>v.readyState>=2&&v.videoWidth>0,signal);
    check(signal);
    const t=Math.min(layer.mediaTimeMs/1000,Math.max(0,v.duration-0.001));
@@ -124,7 +145,7 @@
    const item=layout.items.find(i=>i.clip.kind==='video'&&i.startMs>timeMs&&i.startMs-timeMs<=LOOKAHEAD_MS);
    if(!item)return;
    const existing=slots.find(s=>s.clipId===item.clip.id);
-   if(existing&&(existing.warm||existing.mediaId===item.clip.mediaId||existing.warmFailedId===item.clip.id))return;
+   if(existing&&(existing.warm||(existing.mediaId===item.clip.mediaId&&existing.url===media.get(item.clip.mediaId)?.url)||existing.warmFailedId===item.clip.id))return;
    if(slots.length>=2&&slots.every(s=>used.has(s)))return;
    const slot=assign(item.clip,new Set(used));
    void warmSlot(slot,item).catch(()=>{/* active decode reports actual failure */});
