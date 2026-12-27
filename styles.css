@@ -1462,3 +1462,20 @@ input:disabled, textarea:disabled, select:disabled {
  .stage-frame .stage-headline {font-size:clamp(10px,8cqi,26px)}
  .stage-frame .stage-caption {font-size:clamp(8px,5cqi,17px)}
 }
+#output-dialog {background:#101824;border:1px solid #93774a;color:#f0e6d0;max-height:92dvh;overflow:auto}
+#output-preview {max-width:100%;max-height:28dvh;align-self:center}
+#output-info,#file-label,.storage-alert {font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.storage-alert {color:#ffcc79}
+#file-link {text-decoration:none}
+#soundtrack {max-width:100%;color:white;background:#1c2636;padding:9px}
+@media(max-width:860px){
+ .topbar-actions #btn-save,.topbar-actions #btn-open,.topbar-actions #btn-export {order:-1}
+ .topbar-actions #btn-export {display:none}
+ #btn-save::after {content:' / Экспорт'}
+ .topbar-actions #btn-save {font-size:12px}
+}
+select {color-scheme:dark; background-color:#101824!important; color:#f1f5f9!important}
+@media(max-width:860px){
+ input[type=text],input[type=number],textarea {font-size:16px}
+ .stage-area{height:clamp(174px,36dvh,420px)}
+}

@@ -267,14 +267,14 @@
     const aspectInfo = getAspectInfo(meta.aspect);
     $('stage-aspect-badge').textContent = `${meta.aspect} · ${aspectInfo.width}×${aspectInfo.height}`;
     $('stage-fps-badge').textContent = `${meta.fps || 30} fps · ${meta.resolution || '1080p'}`;
-    $('engine-badge').textContent = engineMode === 'adapter-v1' ? 'v0.2 UI · adapter-v1' : 'v0.2 · core';
+    $('engine-badge').textContent = engineMode === 'adapter-v1' ? 'v0.2 UI · adapter-v1' : 'v0.3 · core';
 
     const savePill = $('save-indicator');
     if (dirty) {
       savePill.textContent = 'Не сохранено';
       savePill.className = 'status-pill is-dirty';
     } else if (lastSavedAt) {
-      savePill.textContent = 'Сохранено';
+      savePill.textContent = 'На устройстве';
       savePill.className = 'status-pill is-saved';
     } else {
       savePill.textContent = 'Черновик';
@@ -283,7 +283,7 @@
 
     $('btn-undo').disabled = !canUndo;
     $('btn-redo').disabled = !canRedo;
-    $('btn-save').disabled = !scenes.length;
+    $('btn-save').disabled = false;
 
     // Список сцен слева
     $('scenes-count').textContent = `${scenes.length} / 100`;
@@ -377,8 +377,8 @@
       delBtn.type = 'button';
       delBtn.className = 'btn btn-ghost btn-sm';
       delBtn.textContent = '✕';
-      delBtn.title = 'Удалить из сессии';
-      delBtn.onclick = () => safeCall(() => Studio.media.remove(item.id), 'Медиафайл удалён из сессии');
+      delBtn.title = 'Удалить из проекта';
+      delBtn.onclick = () => safeCall(() => Studio.media.remove(item.id), 'Медиафайл удалён из проекта');
       row.append(delBtn);
 
       card.append(row);
@@ -597,22 +597,24 @@
   // Импорт JSON с диалогом diff и отдельной защитой locked-сцен
   async function handleJsonFile(file) {
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
+    const zip=/\.zip$/i.test(file.name);
+    if (!zip && file.size > 5 * 1024 * 1024) {
       return showToast('Размер файла превышает 5 МБ', true);
     }
     try {
-      const raw = await file.text();
-      const parsed = JSON.parse(raw);
+      const packed=zip?await ThsFiles.unpack(file):null;
+      const parsed=packed?packed.project:JSON.parse(await file.text());
       const projectPayload = parsed?.project && parsed?.type === 'ths-ai-task' ? parsed.project : parsed;
       const report = Studio.inspectImport(projectPayload);
 
+      report.media=packed?.media;
       uiState.pendingImport = report;
       const summary = $('import-summary');
       summary.replaceChildren();
       const lines = [
         `Версия файла: v${report.sourceVersion}${report.migrated ? ' (автомиграция в v2)' : ''}`,
         `Сцен в файле: ${report.totalNew}`,
-        `Добавлено: ${report.added} · Изменено: ${report.modified} · Удалено: ${report.removed}`
+        `Добавлено: ${report.added} · Изменено: ${report.modified} · Удалено: ${report.removed} · Сменили позицию: ${report.moved} · Медиа: ${report.media?.length||0}`
       ];
       lines.forEach((line) => {
         const div = document.createElement('div');
@@ -620,7 +622,7 @@
         summary.append(div);
       });
 
-      const hasLocked = report.lockedTouched.length > 0;
+      const hasLocked = report.lockedTouched.length > 0 || (report.media && Studio.getState().project.scenes.some(sc=>sc.locked));
       $('import-locked-box').hidden = !hasLocked;
       $('import-confirm-locked').checked = false;
       const ul = $('import-locked-list');
@@ -631,9 +633,12 @@
         ul.append(li);
       });
 
+      if(report.media && hasLocked && !report.lockedTouched.length){
+        const li=document.createElement('li');li.textContent='ZIP заменит медиатеку закреплённых сцен.';ul.append(li);
+      }
       $('import-dialog').showModal();
     } catch (err) {
-      showToast(`Ошибка чтения JSON: ${err.message}`, true);
+      showToast(`Ошибка чтения проекта: ${err.message}`, true);
     }
   }
 
@@ -749,9 +754,12 @@
 
     $('btn-new').onclick = () => {
       const { project } = Studio.getState();
-      if (project.scenes.length && !confirm('Создать новый пустой проект? Несохранённые правки могут быть потеряны.')) return;
+      if ((project.scenes.length||Studio.media.list().length||$('script-input').value) && !confirm('Создать новый пустой проект? Несохранённые правки могут быть потеряны.')) return;
       stopPlayback();
       uiState.time = 0;
+      $('script-input').value='';
+      if(uiState.customLogoUrl) URL.revokeObjectURL(uiState.customLogoUrl);
+      uiState.customLogoUrl=null;
       safeCall(() => Studio.newProject({ category: $('project-category').value, brand: project.meta.brand }), 'Создан новый проект');
     };
 
@@ -762,25 +770,9 @@
       handleJsonFile(file);
     };
 
-    $('btn-save').onclick = () => {
-      const json = safeCall(() => Studio.serialize());
-      if (!json) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-      a.download = `THS-${Date.now()}.ths.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      showToast('Проект сохранён в JSON v2');
+    $('btn-save').onclick = $('btn-export').onclick = () => {
+      stopPlayback(); Studio.export.start({time:uiState.time});
     };
-
-    $('btn-export').onclick = () => {
-      if (Studio.export?.isAvailable && Studio.export.isAvailable()) {
-        safeCall(() => Studio.export.start({}));
-      } else {
-        showToast('Экспорт видео и PNG (export.js) находится в разработке');
-      }
-    };
-
     // Левая панель: вкладки и сценарий
     document.querySelectorAll('[data-left-tab]').forEach((btn) => {
       btn.onclick = () => switchLeftTab(btn.dataset.leftTab);
@@ -792,6 +784,7 @@
     $('btn-load-preset').onclick = () => {
       const cat = $('project-category').value;
       $('script-input').value = CATEGORY_PRESETS[cat] || CATEGORY_PRESETS.free;
+      $('script-input').dispatchEvent(new Event('input'));
       showToast('Пресет подставлен в поле сценария');
     };
 
@@ -814,7 +807,7 @@
           showToast(err.message, true);
         }
       }
-      if (files.length) showToast(`Загружено файлов в сессию: ${files.length}`);
+      if (files.length) showToast(`Загружено файлов в проект: ${files.length}`);
     };
 
     $('toggle-watermark').onchange = (e) => {
@@ -985,12 +978,8 @@
         },
         project
       };
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-      a.download = `THS-AI-Task-${Date.now()}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      showToast('Файл задания для ИИ сохранён в JSON');
+      Studio.export.start({time:uiState.time});
+      ThsFiles.offer(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),'THS-AI-'+Date.now()+'.json');
     };
     $('btn-ai-import').onclick = () => $('input-open-json').click();
 
@@ -998,7 +987,7 @@
     $('btn-import-apply').onclick = () => {
       const report = uiState.pendingImport;
       if (!report) return;
-      const hasLocked = report.lockedTouched.length > 0;
+      const hasLocked = report.lockedTouched.length > 0 || (report.media && Studio.getState().project.scenes.some(sc=>sc.locked));
       const confirmLocked = $('import-confirm-locked').checked;
       if (hasLocked && !confirmLocked) {
         showToast('Подтвердите изменение закреплённых сцен флажком', true);
@@ -1006,7 +995,7 @@
       }
       safeCall(() => {
         Studio.applyImport(report.normalizedProject, {
-          hasLockedChanges: hasLocked,
+          media: report.media, hasLockedChanges: hasLocked,
           confirmLockedOverwrite: confirmLocked
         });
         uiState.pendingImport = null;
@@ -1076,4 +1065,11 @@
   bindEvents();
   Studio.subscribe(renderAll);
   renderAll(Studio.getState());
+  shell.inert=true;
+  const warn=message=>{
+    const banner=document.createElement('div');
+    banner.className='storage-alert';banner.textContent='Автосохранение отключено. '+message;
+    shell.prepend(banner);
+  };
+  ThsStorage(Studio,warn).catch(()=>warn('Скачайте ZIP перед выходом.')).finally(()=>shell.inert=false);
 })();

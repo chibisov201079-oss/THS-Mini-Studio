@@ -1,0 +1,26 @@
+const s=require('./core.js'), assert=require('node:assert/strict');
+(async()=>{
+  s.addScenesFromText('Один|A\nДва|B\nТри|C');
+  const state=s.getState();
+  const copy=JSON.parse(s.serialize());
+  assert.equal(s.getState().dirty,true);
+  copy.scenes.reverse();
+  assert.equal(s.inspectImport(copy).modified,0);
+  assert.equal(s.inspectImport(copy).moved,2);
+  const file=new File(['abc'],'f.png',{type:'image/png'});
+  const {id}=await s.media.add(file);
+  s.markSaved(state.revision,Date.now());
+  assert(s.getState().dirty);
+  const key=state.project.scenes[0].id;
+  s.updateScene(key,{style:{bgMediaId:id}});
+  s.toggleLock(key);
+  assert.throws(()=>s.media.remove(id));
+  s.newProject();
+  assert.equal(s.media.list().length,0);
+  assert.equal(s.getState().lastSavedAt,null);
+  s.undo();
+  assert.equal(s.media.files()[0].file,file);
+  s.redo();
+  assert.equal(s.media.files().length,0);
+  console.log('core v0.3 OK');
+})().catch(e=>{console.error(e);process.exitCode=1});
