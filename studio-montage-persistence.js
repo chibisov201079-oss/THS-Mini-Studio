@@ -2,12 +2,12 @@
  * v0.5 scenario stays in its existing database and archive format. No uploads. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ThsMontagePersistence=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
- const FORMAT='THS-MONTAGE',VERSION=2,MAX_ZIP=64*1024*1024,MAX_JSON=2*1024*1024,ASPECTS=['9:16','4:5','1:1','16:9'];
+ const FORMAT='THS-MONTAGE',VERSION=3,MAX_ZIP=64*1024*1024,MAX_JSON=2*1024*1024,ASPECTS=['9:16','4:5','1:1','16:9'];
  const CRC_TABLE=Uint32Array.from({length:256},(_,i)=>{let n=i;for(let j=0;j<8;j++)n=(n&1)?(0xedb88320^(n>>>1)):(n>>>1);return n>>>0});
  function crc32(data){let n=0xffffffff;for(const x of data)n=CRC_TABLE[(n^x)&255]^(n>>>8);return ((n^0xffffffff)>>>0).toString(16).padStart(8,'0')}
  const fail=m=>{throw Error(m)};
  function validate(snapshot,V){
-  if(snapshot?.format!==FORMAT||![1,VERSION].includes(snapshot.version)||!ASPECTS.includes(snapshot.aspect)||!Array.isArray(snapshot.media)||snapshot.media.length>116)fail('Несовместимая версия проекта монтажа');
+  if(snapshot?.format!==FORMAT||![1,2,VERSION].includes(snapshot.version)||!ASPECTS.includes(snapshot.aspect)||!Array.isArray(snapshot.media)||snapshot.media.length>116)fail('Несовместимая версия проекта монтажа');
   const timeline=V.normalize(snapshot.timeline),media=new Map();
   for(const raw of snapshot.media){
    const x=raw&&raw.file instanceof Blob&&typeof raw.file.name!=='string'&&typeof raw.name==='string'?{...raw,file:new File([raw.file],raw.name,{type:raw.type||raw.file.type,lastModified:raw.lastModified||0})}:raw;
@@ -45,7 +45,7 @@
   }});
   if(!files['montage.json'])fail('В ZIP нет проекта монтажа v0.6');
   const parsed=JSON.parse(Z.strFromU8(files['montage.json']));
-  if(parsed.format!==FORMAT||![1,VERSION].includes(parsed.version)||!Array.isArray(parsed.media)||parsed.media.length>116||seen.size!==parsed.media.length+1)fail('Неверный состав проекта');
+  if(parsed.format!==FORMAT||![1,2,VERSION].includes(parsed.version)||!Array.isArray(parsed.media)||parsed.media.length>116||seen.size!==parsed.media.length+1)fail('Неверный состав проекта');
   const entries=parsed.media.map((m,i)=>{
    const path='media/'+i,bytes=files[path];
    if(m.path!==path||!bytes||typeof m.name!=='string'||m.name.length>512||typeof m.type!=='string'||m.type.length>128||m.size!==bytes.length||m.crc32!==crc32(bytes)||!/^[^\\/\u0000]+$/.test(m.name))fail('Повреждённый или неверный исходник ZIP');
@@ -104,12 +104,12 @@
   async function exportZip(){await ready;return pack(take(),V,Z)}
   async function importZip(file,{confirmReplace=false}={}){
    await ready;
-   if((bridge.getState().timeline.clips.length||(bridge.getState().timeline.audioClips||[]).length)&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
+   if((bridge.getState().timeline.clips.length||(bridge.getState().timeline.audioClips||[]).length||(bridge.getState().timeline.titleClips||[]).length)&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
    const baseline=bridge.getState().timelineRevision,aspect=getAspect();
    const snapshot=await unpack(file,V,Z);if(running)await running;
    if(bridge.getState().timelineRevision!==baseline||getAspect()!==aspect)fail('Монтаж изменился за время чтения ZIP. Повторите импорт.');
    // If edits happened while ZIP was decoded, require a fresh explicit decision.
-   if((bridge.getState().timeline.clips.length||(bridge.getState().timeline.audioClips||[]).length)&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
+   if((bridge.getState().timeline.clips.length||(bridge.getState().timeline.audioClips||[]).length||(bridge.getState().timeline.titleClips||[]).length)&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
    await apply(snapshot);schedule();return {status:getStatus()};
   }
   function dispose(){if(disposed)return;clearTimeout(timer);unsubscribe();disposed=true;listeners.clear();if(running)running.finally(()=>storage?.close?.());else storage?.close?.()}
