@@ -1,0 +1,11 @@
+const s=require('./core.js'), assert=require('node:assert/strict')
+const p=s.parse('Тест |Подпись|2\r\n\nКонец')
+assert.equal(p.scenes.length,2)
+assert.equal(p.scenes[0].caption,'Подпись|2')
+assert.equal(s.at(p.scenes,5),1)
+assert.equal(s.at(p.scenes,10),-1)
+assert.deepEqual(s.validate(JSON.parse(JSON.stringify(p))),p)
+assert.throws(()=>s.parse(' '))
+assert.throws(()=>s.validate({version:2,scenes:[]}))
+p.scenes[0].seconds=0
+assert.throws(()=>s.validate(p))
