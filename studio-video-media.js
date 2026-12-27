@@ -57,7 +57,7 @@
   function files(ids){return [...new Set(ids)].map(id=>{const r=records.get(id);if(!r)throw Error('Исходник отсутствует: '+id);return {mediaId:id,kind:r.kind,durationMs:r.durationMs,width:r.width,height:r.height,file:r.file}})}
   function detach(){const list=[...records.values()];records.clear();return list}
   async function prepareRestore(entries,{signal}={}){
-   check(signal);if(disposed)throw abortError();if(!Array.isArray(entries)||entries.length>116)throw Error('Неверный список исходников');
+   check(signal);if(disposed)throw abortError();if(!Array.isArray(entries)||entries.length>128)throw Error('Неверный список исходников');
    const staged=createMediaStore(),metadata=[];let finished=false;
    try{
     for(const e of entries){
@@ -86,6 +86,8 @@
    ctx.fillStyle='#000';if(y0>0)ctx.fillRect(0,0,w,y0);if(y1<h)ctx.fillRect(0,y1,w,h-y1);
    if(x0>0&&y1>y0)ctx.fillRect(0,y0,x0,y1-y0);if(x1<w&&y1>y0)ctx.fillRect(x1,y0,w-x1,y1-y0);
   }
+  const presets={warm:'sepia(.22) saturate(1.18)',cool:'hue-rotate(12deg) saturate(.92)',mono:'grayscale(1)',vivid:'contrast(1.16) saturate(1.25)'};
+  if(layer.visual?.filter&&layer.visual.filter!=='none'){if(typeof ctx.filter!=='string')throw Error('Цветокоррекция не поддерживается этим браузером');ctx.filter=presets[layer.visual.filter]||'none'}
   ctx.drawImage(source,r.x,r.y,r.width,r.height);
  }
  function wrapTitle(ctx,text,maxWidth){
@@ -123,7 +125,7 @@
  }
  function createRenderer({timelineApi:V,media,audioDestination='speaker'}){
   let canvas=null,ctx=null,ac=null,dest=null,silence=null,silenceGain=null,activeToken=0,playing=false,disposed=false;const slots=[];
-  const LOOKAHEAD_MS=800;const titleCache=new Map();
+  const LOOKAHEAD_MS=800;const titleCache=new Map();let overlaySlot=null;
   let audioSchedule=null;const extraAudio=[];
   function attach(target){if(!target||!target.getContext)throw Error('Canvas недоступен');canvas=target;ctx=target.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas 2D недоступен')}
   function mute(slot){if(slot.gain&&ac)slot.gain.gain.setValueAtTime(0,ac.currentTime);slot.v.muted=!slot.gain;slot.v.pause()}
@@ -136,10 +138,12 @@
    for(const seg of V.audioSegments(layout,timeMs)){
     const rec=media.get(seg.mediaId);if(!rec?.buffer)throw Error('Не найден декодированный звук');
     const source=ac.createBufferSource(),gain=ac.createGain();source.buffer=rec.buffer;gain.gain.value=seg.volume;source.connect(gain);gain.connect(dest);
-    extraAudio.push({source,gain});source.start(acStart+seg.delayMs/1000,seg.offsetMs/1000,seg.durationMs/1000);
+    const when=acStart+seg.delayMs/1000;
+    if(seg.gainPoints?.length){gain.gain.setValueAtTime(seg.gainPoints[0].value,when);for(const pt of seg.gainPoints.slice(1))gain.gain.linearRampToValueAtTime(pt.value,when+pt.delayMs/1000)}
+    extraAudio.push({source,gain});source.start(when,seg.offsetMs/1000,seg.durationMs/1000);
    }
   }
-  function stopPlayback(){stopExtraAudio();playing=false;activeToken++;for(const s of slots){cancelWarm(s);mute(s)}}
+  function stopPlayback(){stopExtraAudio();playing=false;activeToken++;for(const s of slots){cancelWarm(s);mute(s)}if(overlaySlot){cancelWarm(overlaySlot);mute(overlaySlot)}}
   function connect(slot){
    if(!ac||slot.gain)return;
    const src=ac.createMediaElementSource(slot.v),gain=ac.createGain();gain.gain.value=0;src.connect(gain);gain.connect(dest);slot.source=src;slot.gain=gain;slot.v.muted=false;
@@ -168,9 +172,10 @@
   }
   async function ready(slot,layer,record,signal,play){
    check(signal);const v=slot.v;
+   if(v.playbackRate!==(layer.playbackRate||1))v.playbackRate=layer.playbackRate||1;
    if(slot.mediaId!==layer.mediaId||slot.url!==record.url){mute(slot);slot.mediaId=layer.mediaId;slot.url=record.url;v.src=record.url;v.load()}
    await waitFor(v,['loadedmetadata','loadeddata','canplay','seeked'],()=>v.readyState>=2&&v.videoWidth>0,signal);
-   check(signal);
+   check(signal);if(v.playbackRate!==(layer.playbackRate||1))v.playbackRate=layer.playbackRate||1;
    const t=Math.min(layer.mediaTimeMs/1000,Math.max(0,v.duration-0.001));
    if(!play||Math.abs(v.currentTime-t)>0.14||v.ended){
     if(Math.abs(v.currentTime-t)>0.005||v.seeking){mute(slot);v.currentTime=t;await waitFor(v,['seeked','loadeddata','canplay','timeupdate'],()=>!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-t)<0.12,signal)}
@@ -194,11 +199,17 @@
     .finally(()=>{if(slot.warm===job)slot.warm=null});
    return job.promise;
   }
+  function assignOverlay(c){
+   if(!overlaySlot){const v=videoElement();v.muted=true;overlaySlot={v,clipId:null,mediaId:null,gain:null}}
+   if(overlaySlot.clipId!==c.id){cancelWarm(overlaySlot);overlaySlot.clipId=c.id;overlaySlot.warmFailedId=null}
+   return overlaySlot;
+  }
   async function prime(layout,{signal}={}){
    check(signal);
    const first=layout.items.filter(i=>i.clip.kind==='video').slice(0,2),used=new Set();
    for(const s of slots)s.reserved=first.some(i=>i.clip.id===s.clipId);
    const pairs=first.map(item=>({item,slot:assign(item.clip,used)}));
+   const pip=(layout.overlayClips||[]).find(c=>c.kind==='video');if(pip)pairs.push({item:{clip:pip},slot:assignOverlay(pip)});
    for(const s of slots)s.reserved=false;
    try{await Promise.all(pairs.map(p=>awaitAbort(warmSlot(p.slot,p.item),signal)))}
    catch(e){for(const p of pairs)cancelWarm(p.slot);throw e}
@@ -217,7 +228,7 @@
   async function renderFrame(layout,timeMs,{signal,playing:play=false}={}){
    check(signal);if(disposed)throw Error('Рендер закрыт');const token=++activeToken;
    if(!canvas)return;
-   const frame=V.sampleLayoutAt(layout,timeMs),used=new Set(),prepared=[];
+   const frame=V.sampleLayoutAt(layout,timeMs),used=new Set(),prepared=[],overlays=V.overlaySamples?.(layout,timeMs)||[],overlayFrames=[];
    // Reserve matching existing decoders before assigning other layers.
    for(const s of slots)s.reserved=frame.layers.some(l=>l.kind==='video'&&l.id===s.clipId);
    for(const layer of frame.layers){
@@ -226,22 +237,29 @@
     const slot=assign(layer,used);prepared.push({layer,record,slot});
    }
    for(const s of slots){s.reserved=false;if(!used.has(s))mute(s)}
+   for(const c of overlays){const rec=media.get(c.mediaId);if(!rec)throw Error('Исходник наложения отсутствует');if(c.kind==='image')overlayFrames.push({c,source:rec.img});else overlayFrames.push({c,rec,slot:assignOverlay(c)})}
+   if(overlaySlot&&!overlayFrames.some(p=>p.slot))mute(overlaySlot);
    await Promise.all(prepared.filter(p=>p.slot).map(async p=>{if(p.slot.warm){try{await awaitAbort(p.slot.warm.promise,signal)}catch(e){check(signal)}}p.source=await ready(p.slot,p.layer,p.record,signal,play)}));
+   await Promise.all(overlayFrames.filter(p=>p.slot).map(async p=>{if(p.slot.warm){try{await awaitAbort(p.slot.warm.promise,signal)}catch(e){check(signal)}}p.source=await ready(p.slot,p.c,p.rec,signal,play)}));
    check(signal);if(token!==activeToken)throw abortError();
    if(play&&playing){
     await Promise.all(prepared.filter(p=>p.slot).map(async p=>{
      const s=p.slot;if(s.gain)s.gain.gain.setValueAtTime(p.layer.gain,ac.currentTime);
      if(s.v.paused)await s.v.play();
     }));
-   }else for(const p of prepared)if(p.slot)mute(p.slot);
+    for(const p of overlayFrames)if(p.slot){p.slot.v.muted=true;if(p.slot.v.paused)await p.slot.v.play()}
+   }else {for(const p of prepared)if(p.slot)mute(p.slot);for(const p of overlayFrames)if(p.slot)mute(p.slot)}
    check(signal);if(token!==activeToken)throw abortError();
    if(play&&playing)syncExtraAudio(layout,timeMs);else stopExtraAudio();
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
    for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);drawVisual(V,ctx,p.source,w,h,p.layer)}finally{ctx.restore()}}
+   for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity;ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
    if(V.titleSamples)for(const title of V.titleSamples(layout,timeMs))drawTitle(ctx,title,w,h,titleCache);
-   if(play&&playing)warmUpcoming(layout,timeMs,used);
+   if(play&&playing){warmUpcoming(layout,timeMs,used);
+    if(!overlayFrames.some(p=>p.slot)){const upcoming=(layout.overlayClips||[]).find(c=>c.kind==='video'&&c.startMs>timeMs&&c.startMs-timeMs<=LOOKAHEAD_MS);if(upcoming&&overlaySlot?.clipId!==upcoming.id){const s=assignOverlay(upcoming);void warmSlot(s,{clip:upcoming}).catch(()=>{})}}
+   }
   }
-  function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;titleCache.clear();if(silence){try{silence.stop()}catch{}silence.disconnect()}silenceGain?.disconnect();ac?.close().catch(()=>{});canvas=null;ctx=null}
+  function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;if(overlaySlot){clearVideo(overlaySlot.v);overlaySlot=null}titleCache.clear();if(silence){try{silence.stop()}catch{}silence.disconnect()}silenceGain?.disconnect();ac?.close().catch(()=>{});canvas=null;ctx=null}
   return Object.freeze({attach,renderFrame,prime,startPlayback,stopPlayback,getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
  }
  return Object.freeze({createMediaStore,createRenderer,abortError});
