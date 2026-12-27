@@ -531,6 +531,7 @@
     $('fs-play').textContent = '▶ Просмотр';
   }
 
+  window.ThsPauseScriptPlayback=stopPlayback;
   async function startPlayback() {
     const { project } = Studio.getState();
     const total = Studio.getDuration(project.scenes);
@@ -1039,6 +1040,7 @@
       const report = Studio.inspectImport(projectPayload);
 
       report.media = packed?.media;
+      report.script = packed?.script;
       uiState.pendingImport = report;
       const summary = $('import-summary');
       summary.replaceChildren();
@@ -1405,6 +1407,7 @@
           confirmLockedOverwrite: confirmLocked,
           media: report.media
         });
+        if(typeof report.script==='string'){const input=$('script-input');input.value=report.script;input.dispatchEvent(new Event('input'))}
         uiState.pendingImport = null;
         uiState.time = 0;
         $('import-dialog').close();
@@ -1416,6 +1419,7 @@
     });
 
     window.addEventListener('keydown', (e) => {
+      if($('app').hidden)return;
       const tag = document.activeElement?.tagName;
       const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inField) {
