@@ -4,7 +4,7 @@ window.ThsFiles = (() => {
   async function pack(studio){
     const media=studio.media.files(), files={}, project=studio.getState().project;
     const manifest=media.map(({id,file},i)=>({id,name:file.name,type:file.type,path:'media/'+i}));
-    files['project.json']=utf8(JSON.stringify({project,manifest}));
+    files['project.json']=utf8(JSON.stringify({project,manifest,script:document.getElementById('script-input')?.value||''}));
     if(files['project.json'].length>maxJSON||media.length>200||
       media.reduce((n,m)=>n+m.file.size,files['project.json'].length)>limit)
       throw Error('Лимит переносимого ZIP — 64 МБ и 200 файлов. Сохраните JSON и оригиналы отдельно.');
@@ -23,7 +23,7 @@ window.ThsFiles = (() => {
         throw Error('Откройте исходный ZIP из студии без переупаковки');
       seen.add(name);return true;
     }});
-    const {project,manifest}=JSON.parse(fflate.strFromU8(files['project.json']));
+    const {project,manifest,script}=JSON.parse(fflate.strFromU8(files['project.json']));
     const ids=new Set();
     const media=manifest.map(({id,name,path,type},i)=>{
       if(typeof id!=='string'||!id||ids.has(id)||path!=='media/'+i||!files[path]||
@@ -32,7 +32,8 @@ window.ThsFiles = (() => {
       ids.add(id);
       return {id,file:new File([files[path]],name,{type})};
     });
-    return {project,media};
+    if(script!==undefined&&typeof script!=='string')throw Error('Неверный текст сценария');
+    return {project,media,script:script??''};
   }
   let url;
   function offer(blob,name){
