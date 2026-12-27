@@ -1,0 +1,100 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>THS Mini Studio</title>
+<style>
+*{box-sizing:border-box}body{background:#090c10;color:#e8edf2;font:16px system-ui;margin:auto;max-width:1040px;padding:4vw}
+header,nav,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between;padding-bottom:20px;border-bottom:1px solid #30363b}
+b,small{color:#f5d79b;letter-spacing:2px}small{font-size:11px}main{display:grid;grid-template-columns:1.4fr 1fr;gap:30px;margin-top:26px}
+button,textarea,input{font:inherit;background:#191f26;color:inherit;border:1px solid #36404b;border-radius:10px;padding:11px}button{cursor:pointer;font-size:14px}button:hover{border-color:#f5d79b}button:disabled{opacity:.4;cursor:default}
+.gold{background:#f5d79b;color:#15120d;font-weight:bold}textarea{display:block;width:100%;margin:12px 0;resize:vertical}
+p,label,output{color:#acb7c3;font-size:14px}article{margin:14px 0;background:#11161b;border:1px solid #252d35;border-radius:16px;padding:14px}
+article input[type=text]{width:100%;margin-bottom:8px}input[type=number]{width:70px}aside{position:sticky;top:16px;align-self:start;text-align:center}
+#screen{margin:12px auto;aspect-ratio:9/16;width:min(100%,36vh);background:radial-gradient(ellipse at 15% 0,#403421,transparent 54%),linear-gradient(145deg,#161d25,#080b0f);border:1px solid #64543c;border-radius:20px;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:7%;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+#headline{color:#f5d79b;font-size:1.6em;font-weight:700}#sub{margin-top:12px}#seek{width:100%;accent-color:#f5d79b}output{display:block;margin-top:12px;color:#73dec3}
+@media(max-width:680px){main{display:flex;flex-direction:column;gap:8px}aside{position:static;order:-1;width:100%}#screen{font-size:12px;width:19vh;padding:10px}header{gap:15px}}
+</style>
+<header><b>THS / MINI STUDIO</b><nav><button id="open">Открыть JSON</button><input hidden type="file" id="file" accept=".json"><button id="save">Сохранить проект</button></nav></header>
+<main><section><small>01　 СЦЕНАРИЙ</small>
+<p>Каждая строка станет сценой. Отделите подпись от заголовка знаком |</p>
+<textarea rows="4" aria-label="Сценарий" id="scriptText"></textarea>
+<nav><button id="add" class="gold">Добавить из текста</button><button id="blank">＋ Сцена</button></nav>
+<output id="status" role="status"></output><div id="list"></div></section>
+<aside><small>02　 ПРОСМОТР　 /　 9:16</small><div id="screen"><div id="headline"></div><div id="sub"></div></div>
+<input type="range" id="seek" aria-label="Позиция" min="0" max="0" step=".1" value="0"><nav style="justify-content:center"><button id="play">▶ Просмотр</button><label id="clock"></label></nav></aside></main>
+<template id="card"><article>
+<input type="text" aria-label="Заголовок" placeholder="Заголовок"><input type="text" aria-label="Подпись" placeholder="Подпись">
+<div class="row"><label><input type="number" min="1" max="60"> сек.</label><button>К кадру</button><button>Закрепить</button><button>Удалить</button></div></article></template>
+<script src="core.js"></script>
+<script>
+const $=id=>document.getElementById(id)
+let scenes=[], t=0, frame=0
+const duration=n=>scenes.slice(0,n).reduce((a,s)=>a+s.seconds,0)
+function preview(){
+ const end=duration()
+ t=Math.min(t,end)
+ const i=Studio.at(scenes,t)
+ const scene=i<0?scenes.at(-1):scenes[i]
+ $('headline').textContent=scene?.title||''
+ $('sub').textContent=scene?.caption||''
+ $('seek').max=end
+ $('seek').value=t
+ $('clock').textContent=Math.floor(t)+' / '+end+' с'
+ $('play').disabled=!end
+ $('save').disabled=!end
+}
+function stop(){cancelAnimationFrame(frame);frame=0;$('play').textContent='▶ Просмотр'}
+$('seek').oninput=e=>{stop();t=+e.target.value;preview()}
+$('play').onclick=()=>{
+ if(frame)return stop()
+ if(t>=duration())t=0
+ const begin=performance.now()-1000*t
+ function tick(now){t=(now-begin)/1000;preview();if(t>=duration())return stop();frame=requestAnimationFrame(tick)}
+ $('play').textContent='Пауза'
+ frame=requestAnimationFrame(tick)
+}
+function render(){
+ stop();$('list').replaceChildren()
+ scenes.forEach((s,i)=>{
+  const card=$('card').content.firstElementChild.cloneNode(true)
+  const [title,caption,seconds,jump,lock,remove]=card.querySelectorAll('input,button')
+  const focusScene=()=>{stop();t=duration(i);preview()}
+  for(const [el,key] of [[title,'title'],[caption,'caption'],[seconds,'seconds']]){
+   el.disabled=s.locked;el.value=s[key]
+   el.oninput=()=>{if(el===seconds&&!el.value)return
+    if(el===seconds&&!el.validity.valid)return
+    s[key]=el===seconds?+el.value:el.value;focusScene()}
+   el.onchange=()=>el.value=s[key]
+  }
+  jump.onclick=focusScene
+  lock.textContent=s.locked?'Открепить':'Закрепить'
+  lock.onclick=()=>{s.locked=!s.locked;render()}
+  remove.disabled=s.locked
+  remove.onclick=()=>{scenes.splice(i,1);render()}
+  $('list').append(card)
+ })
+ preview()
+}
+function append(items){
+ scenes=Studio.validate({version:1,scenes:[...scenes,...items]}).scenes
+ t=duration(scenes.length-items.length);render();$('status').textContent=''
+}
+$('blank').onclick=()=>{try{append([{title:'',caption:'',seconds:5,locked:false}])}catch(e){$('status').textContent=e.message}}
+$('add').onclick=()=>{try{append(Studio.parse($('scriptText').value).scenes);$('scriptText').value=''}catch(e){$('status').textContent=e.message}}
+$('save').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,scenes},null,2)],{type:'application/json'}))
+ a.download='THS-'+Date.now()+'.ths.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+$('open').onclick=()=>$('file').click()
+$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return
+ e.target.value=''
+ try{
+  if(f.size>5000000)throw Error('Размер превышает 5 МБ')
+  const next=Studio.validate(JSON.parse(await f.text()))
+  if(scenes.length&&!confirm('Заменить текущие сцены? Несохранённые правки будут потеряны.'))return
+  scenes=next.scenes;t=0;render();$('status').textContent='Проект открыт'
+ }catch(err){$('status').textContent='Ошибка открытия. '+err.message}
+}
+render()
+</script></html>
