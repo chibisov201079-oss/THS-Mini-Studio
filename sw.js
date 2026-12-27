@@ -9,30 +9,37 @@
 'use strict';
 
 const CACHE_PREFIX = 'ths-mini-studio-app-';
-const CACHE_VERSION = 'v0.6.0';
+const CACHE_VERSION = 'v0.6.1';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css?v=0.5',
-  './ui.js?v=0.5',
+  './ui.js?v=0.6.1',
   './core.js?v=0.5',
   './audio.js?v=0.5',
   './subtitles.js?v=0.5',
   './storage.js?v=0.5',
-  './files.js?v=0.5',
+  './files.js?v=0.6.1',
   './mov.js?v=0.5',
   './export.js?v=0.5',
   './fflate.js',
   './timeline-ui.css?v=0.6',
   './video-timeline.js?v=0.6',
-  './studio-video-media.js?v=0.6',
+  './studio-video-media.js?v=0.6.1',
   './studio-video-export.js?v=0.6',
-  './studio-video-bridge.js?v=0.6',
-  './timeline-ui.js?v=0.6',
-  './studio-v06-shell.js?v=0.6',
+  './studio-video-bridge.js?v=0.6.1',
+  './timeline-ui.js?v=0.6.1',
+  './studio-montage-persistence.js?v=0.6.1',
+  './studio-v06-shell.js?v=0.6.1',
   './timeline-v06-real.html',
+  './timeline-ui.css',
+  './video-timeline.js',
+  './studio-video-media.js',
+  './studio-video-export.js',
+  './studio-video-bridge.js',
+  './timeline-ui.js',
   './manifest.json',
   './assets/ths-shield.png',
   './assets/icon-192.png',
