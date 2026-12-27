@@ -13,7 +13,7 @@ test('timed title fade, anchor and collision validation',()=>{const t=V.insertTi
 test('timeline ZIP v3 retains titles, motion and original bytes, v2 migration accepted',async()=>{
  const raw=V.insertTitle(V.setVisual(scene(),'p',{motion:'pan-left',fit:'contain'}),title);
  const snapshot={format:P.FORMAT,version:2,aspect:'9:16',timeline:raw,media:[{mediaId:'pic',kind:'image',durationMs:null,width:80,height:80,file:new File(['photo bytes'],'pic.png',{type:'image/png'})}],playheadMs:1000};
- const r=await P.unpack(await P.pack(snapshot,V,Z),V,Z);assert.equal(r.version,3);assert.deepEqual(r.timeline,raw);assert.equal(await r.media[0].file.text(),'photo bytes');
+ const r=await P.unpack(await P.pack(snapshot,V,Z),V,Z);assert.equal(r.version,P.VERSION);assert.deepEqual(r.timeline,raw);assert.equal(await r.media[0].file.text(),'photo bytes');
 });
 test('bridge titles and visual settings undo independently',async()=>{
  const media={async importMedia(file){return {mediaId:'pic',kind:'image',durationMs:null,width:80,height:80,file}},files(){return []}};
