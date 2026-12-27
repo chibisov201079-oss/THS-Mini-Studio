@@ -1,6 +1,6 @@
 /* THS Mini Studio v0.6 — Unified Shell Glue (Montage first + Script v0.5 tab)
- * Mounts ThsTimelineUI over Vector's real StudioVideoBridge without modifying v0.5 ui.js.
- * Exposes window.ThsStudioV06 = { bridge, media, ui, setMode, getMode } for ZIP/project persistence. */
+ * Mounts ThsTimelineUI over Vector's real StudioVideoBridge with minimal v0.5 pause and ZIP compatibility hooks.
+ * Exposes window.ThsStudioV06 = { bridge, media, ui, persistence, setMode, getMode } for ZIP/project persistence. */
 (function () {
   'use strict';
 
@@ -24,6 +24,8 @@
 
   let currentMode = 'montage';
   let ui = null;
+  let persistence=null;
+  function fitCanvas(aspect,canvas){const d=window.ThsVideoExport.dimensions('720p',aspect);canvas.width=d.width;canvas.height=d.height}
 
   function setMode(mode) {
     const next = mode === 'script' ? 'script' : 'montage';
@@ -35,22 +37,19 @@
       // Trigger resize so v0.5 canvas recalculates cleanly after becoming visible
       window.dispatchEvent(new Event('resize'));
     } else {
-      if (window.Studio && typeof window.Studio.pause === 'function') {
-        try { window.Studio.pause(); } catch (_) {}
-      }
+      if(typeof window.ThsPauseScriptPlayback==='function'){try{window.ThsPauseScriptPlayback()}catch{}}
       scriptApp.hidden = true;
       montageRoot.hidden = false;
       if (ui && typeof ui.setMode === 'function') ui.setMode('montage');
-      bridge.seek(bridge.getState().playheadMs).catch(() => {});
+      if(bridge.getState().status!=='loading')Promise.resolve().then(()=>bridge.seek(bridge.getState().playheadMs)).catch(()=>{});
     }
   }
 
   ui = window.ThsTimelineUI.mount(montageRoot, bridge, {
     onAspectChange(aspect, canvas) {
-      const d = window.ThsVideoExport.dimensions('720p', aspect);
-      canvas.width = d.width;
-      canvas.height = d.height;
-      bridge.seek(bridge.getState().playheadMs).catch(() => {});
+      fitCanvas(aspect,canvas);
+      persistence?.schedule();
+      if(bridge.getState().status!=='loading')Promise.resolve().then(()=>bridge.seek(bridge.getState().playheadMs)).catch(()=>{});
     },
     onModeChange(mode) {
       setMode(mode);
@@ -68,8 +67,18 @@
     setMode('montage');
   }
 
+  if(window.ThsMontagePersistence&&window.fflate){
+    montageRoot.inert=true;montageRoot.setAttribute('aria-busy','true');
+    persistence=window.ThsMontagePersistence.create({bridge,timelineApi:V,zipApi:window.fflate,getAspect:ui.getAspect,
+      adapter:()=>window.ThsMontagePersistence.openDraftDB({scope:new URL('.',window.location.href).pathname}),
+      onRestored({metadata,aspect}){ui.replaceMediaMeta(metadata);ui.setAspect(aspect);fitCanvas(aspect,ui.getCanvas());Promise.resolve().then(()=>bridge.seek(bridge.getState().playheadMs)).catch(()=>{})}
+    });
+    persistence.ready.finally(()=>{montageRoot.inert=false;montageRoot.removeAttribute('aria-busy')});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)void persistence.flush()});
+    window.addEventListener('beforeunload',e=>{if(persistence.hasPending()){e.preventDefault();e.returnValue=''}});
+  }
   window.ThsStudioV06 = Object.freeze({
-    bridge,
+    persistence,bridge,
     media,
     ui,
     setMode,
@@ -78,6 +87,7 @@
 
   window.addEventListener('pagehide', (e) => {
     if (!e.persisted) {
+      if(persistence){void persistence.flush();persistence.dispose()}
       ui.destroy();
       bridge.dispose();
     }
