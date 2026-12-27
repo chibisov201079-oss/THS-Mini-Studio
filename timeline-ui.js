@@ -878,6 +878,8 @@
 
     return {
       registerMediaMeta,
+      replaceMediaMeta(items){for(const url of posterUrls.values())URL.revokeObjectURL(url);posterUrls.clear();uiState.mediaMeta.clear();mediaRev++;for(const item of items)registerMediaMeta(item,item.name);render(bridge.getState())},
+      getAspect:()=>uiState.aspect,
       getCanvas: () => canvasEl,
       setAspect: (aspect) => {
         uiState.aspect = aspect;
