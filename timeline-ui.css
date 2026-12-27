@@ -691,3 +691,13 @@
 .ths-v06-title-lane{position:relative;height:30px;margin-top:3px;border-top:1px solid rgba(212,175,106,.24);background:rgba(212,175,106,.035)}
 .ths-v06-title-clip{position:absolute;top:3px;height:24px;border-radius:6px;border:1px solid #d4af6a;background:#33281b;color:#fde7ae;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:2px 6px;font-size:11px;cursor:pointer}
 .ths-v06-title-input{width:100%;resize:vertical;min-height:70px;background:var(--bg-surface);color:var(--text-main);border:1px solid var(--glass-border);border-radius:8px;padding:9px;font:inherit;font-size:16px}
+
+/* Multi-layer projects: each optional lane contributes its own height. */
+.ths-v06-timeline-canvas{--audio-h:0px;--title-h:0px;--overlay-h:0px;height:calc(112px + var(--audio-h) + var(--title-h) + var(--overlay-h)) !important}
+.ths-v06-timeline-canvas.has-audio{--audio-h:58px}
+.ths-v06-timeline-canvas.has-titles{--title-h:33px}
+.ths-v06-timeline-canvas.has-overlay{--overlay-h:33px}
+.ths-v06-overlay-lane{position:relative;height:30px;margin-top:3px;border-top:1px solid rgba(128,170,255,.25);background:rgba(128,170,255,.04)}
+.ths-v06-overlay-clip{position:absolute;top:3px;height:24px;border:1px solid #86b6ff;border-radius:6px;background:#182b48;color:#dbeafe;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;padding:2px 6px;font-size:11px;cursor:pointer}
+.ths-v06-pro-grid{display:grid;grid-template-columns:1fr;gap:8px}.ths-v06-pro-grid button{text-align:left;min-height:42px}
+@media(min-width:650px){.ths-v06-pro-grid{grid-template-columns:1fr 1fr}}
