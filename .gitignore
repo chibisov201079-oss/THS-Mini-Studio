@@ -1,0 +1,7 @@
+*.ths.json
+.env*
+media/
+*.mp4
+*.ogg
+*.mp3
+*.wav
