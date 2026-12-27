@@ -7,7 +7,7 @@
 })(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
  const abortError=()=>Object.assign(new Error('Операция отменена'),{name:'AbortError'});
- const freeze=t=>Object.freeze({...t,clips:Object.freeze(t.clips.map(c=>Object.freeze({...c,transition:Object.freeze({...c.transition}),...(c.visual?{visual:Object.freeze({...c.visual})}:{})}))),...(t.audioClips?.length?{audioClips:Object.freeze(t.audioClips.map(c=>Object.freeze({...c})))}:{}),...(t.titleClips?.length?{titleClips:Object.freeze(t.titleClips.map(c=>Object.freeze({...c})))}:{})});
+ const freeze=t=>Object.freeze({...t,clips:Object.freeze(t.clips.map(c=>Object.freeze({...c,transition:Object.freeze({...c.transition}),...(c.visual?{visual:Object.freeze({...c.visual})}:{})}))),...(t.audioClips?.length?{audioClips:Object.freeze(t.audioClips.map(c=>Object.freeze({...c})))}:{}),...(t.titleClips?.length?{titleClips:Object.freeze(t.titleClips.map(c=>Object.freeze({...c})))}:{}),...(t.overlayClips?.length?{overlayClips:Object.freeze(t.overlayClips.map(c=>Object.freeze({...c})))}:{})});
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  function create({timelineApi:V,media,renderer,exporter,clock={now:()=>performance.now(),raf:fn=>requestAnimationFrame(fn),cancel:id=>cancelAnimationFrame(id)},historyLimit=50}){
   if(!V||!media||!renderer||!exporter)throw Error('Нет компонентов видеоредактора');
@@ -68,6 +68,14 @@
       const c=cmd.clip,m=imports.get(c?.mediaId);
       if(!m||m.kind!=='audio'||m.durationMs!==c.sourceDurationMs)throw Error('Аудиоисточник отсутствует');
       next=V.insertAudio(timeline,c);break}
+     case 'insertOverlay':{
+      const c=cmd.clip,m=imports.get(c?.mediaId);if(!m||m.kind!==c.kind||m.durationMs!==c.sourceDurationMs)throw Error('Исходник наложения отсутствует');next=V.insertOverlay(timeline,c);break}
+     case 'updateOverlay':next=V.updateOverlay(timeline,id,cmd.patch);break;
+     case 'removeOverlay':next=V.removeOverlay(timeline,id);break;
+     case 'setSpeed':next=V.setSpeed(timeline,id,cmd.speed);break;
+     case 'clipSettings':next=V.setVisual(timeline,id,cmd.visual);if(cmd.speed!==undefined)next=V.setSpeed(next,id,cmd.speed);break;
+     case 'applyTemplate':next=timeline;for(const c of timeline.clips)if(c.kind==='image'&&!c.visual)next=V.setVisual(next,c.id,{fit:'contain',motion:'zoom-in'});if(cmd.titles?.length)next=V.insertTitles(next,cmd.titles);break;
+     case 'insertTitles':next=V.insertTitles(timeline,cmd.titles);break;
      case 'setVisual':next=V.setVisual(timeline,id,cmd.visual);break;
      case 'insertTitle':next=V.insertTitle(timeline,cmd.title);break;
      case 'updateTitle':next=V.updateTitle(timeline,id,cmd.patch);break;
@@ -136,17 +144,17 @@
    }
   }
   function snapshotProject(){
-   return {version:1,timeline,selectedClipId,playheadMs,media:media.files([...timeline.clips,...(timeline.audioClips||[])].map(c=>c.mediaId))};
+   return {version:1,timeline,selectedClipId,playheadMs,media:media.files([...timeline.clips,...(timeline.audioClips||[]),...(timeline.overlayClips||[])].map(c=>c.mediaId))};
   }
   async function restoreProject(data,{signal}={}){
    available();if(signal?.aborted)throw abortError();
    if(data?.version!==1||!Array.isArray(data.media))throw Error('Неверная версия монтажа');
-   const next=freeze(V.normalize(data.timeline)),nextLayout=V.layout(next),needed=new Set([...next.clips,...(next.audioClips||[])].map(c=>c.mediaId)),metadata=new Map();
+   const next=freeze(V.normalize(data.timeline)),nextLayout=V.layout(next),needed=new Set([...next.clips,...(next.audioClips||[]),...(next.overlayClips||[])].map(c=>c.mediaId)),metadata=new Map();
    for(const x of data.media){
     if(!x||typeof x.mediaId!=='string'||metadata.has(x.mediaId)||!needed.has(x.mediaId))throw Error('Неверный список исходников');
     metadata.set(x.mediaId,x);
    }
-   for(const c of [...next.clips,...(next.audioClips||[]).map(a=>({...a,kind:'audio'}))]){const x=metadata.get(c.mediaId);if(!x||x.kind!==c.kind||x.durationMs!==c.sourceDurationMs)throw Error('Исходник не соответствует клипу')}
+   for(const c of [...next.clips,...(next.audioClips||[]).map(a=>({...a,kind:'audio'})),...(next.overlayClips||[])]){const x=metadata.get(c.mediaId);if(!x||x.kind!==c.kind||x.durationMs!==c.sourceDurationMs)throw Error('Исходник не соответствует клипу')}
    stopPlayback();importGeneration++;status='loading';publish();let staged;
    try{
     staged=await media.prepareRestore(data.media,{signal});if(disposed||signal?.aborted)throw abortError();
