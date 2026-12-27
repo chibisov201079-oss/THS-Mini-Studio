@@ -1,0 +1,7 @@
+# THS Mini Studio v0.8 — movement, fit and timed titles
+Base: vector/audio-v0.7 @ 52ebc80. Existing GitHub Pages/main unchanged.
+- Clip effects: cover / contain; no motion, smooth zoom in/out, pan left/right/up/down. Non-destructive settings on photos or video, recalculated by the common preview/export clock. Layer clipping fixes overspill in slide transitions.
+- Timed text: start/end in seconds, 3 anchors, THS gold / white / subtitle themes, 3 font sizes, optional 250ms fade. Text wraps, caches geometry for mobile playback, and is rendered in canvas after transitions, so it is baked into the exported video. Maximum 30 titles, 240 characters. Overlapping titles at the same anchor rejected. No automated speech transcription or external fonts/API expense.
+- ZIP v3 accepts v1 and v2; old photo/audio drafts migrate. Effects, title clips, original audio and source files persist locally. Existing microphone and audio timeline retained, old scenario unchanged.
+- 55/55 Node checks (49 existing + 6 visual/title checks). Renderer mock verifies draw order and cached text wrapping; real phone export/visual rendering still pending.
+- This release addresses Sergey’s request for more vivid free local montage features. Further extensions can include picture-in-picture, masks, color correction and locally feasible transcription, after mobile acceptance. No paid APIs or new subscription introduced.
