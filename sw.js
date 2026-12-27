@@ -9,7 +9,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'ths-mini-studio-app-';
-const CACHE_VERSION = 'v0.5.0';
+const CACHE_VERSION = 'v0.6.0';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const APP_SHELL = [
@@ -25,6 +25,14 @@ const APP_SHELL = [
   './mov.js?v=0.5',
   './export.js?v=0.5',
   './fflate.js',
+  './timeline-ui.css?v=0.6',
+  './video-timeline.js?v=0.6',
+  './studio-video-media.js?v=0.6',
+  './studio-video-export.js?v=0.6',
+  './studio-video-bridge.js?v=0.6',
+  './timeline-ui.js?v=0.6',
+  './studio-v06-shell.js?v=0.6',
+  './timeline-v06-real.html',
   './manifest.json',
   './assets/ths-shield.png',
   './assets/icon-192.png',
