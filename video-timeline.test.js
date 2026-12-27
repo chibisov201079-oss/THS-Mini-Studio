@@ -12,3 +12,54 @@ test('dip to black midpoint and slide positions',()=>{const t=v.transition(two()
 test('short clips clamp overlap; cannot have three active',()=>{let t=v.empty();for(let i=0;i<4;i++){t=v.insert(t,clip('c'+i,0,400));t=v.transition(t,'c'+i,'dissolve',2000);}assert.equal(v.layout(t).durationMs,1000);for(let i=0;i<1000;i++)assert.ok(v.sampleAt(t,i).layers.length<=2);});
 test('mute and volume survive serialization',()=>{const t=v.audio(two(),'a',.3,true);assert.equal(v.sampleAt(t,0).layers[0].gain,0);assert.deepEqual(v.normalize(JSON.parse(JSON.stringify(t))),t);assert.throws(()=>v.audio(t,'a',2,false));});
 test('validate IDs, limits and unknown transitions',()=>{assert.throws(()=>v.insert(two(),clip('a')));assert.throws(()=>v.transition(two(),'b','magic',200));assert.throws(()=>v.transition(two(),'b','dissolve',2001));assert.throws(()=>v.sampleAt(two(),-1));assert.throws(()=>v.normalize({version:0,clips:[]}));});
+
+test('image can extend, split and remain silent without fake source length',()=>{
+ const p={id:'p',mediaId:'photo',kind:'image',inMs:0,outMs:3000};
+ const start=v.insert(v.empty(),p),extended=v.trim(start,'p',0,6000);
+ assert.equal(start.clips[0].sourceDurationMs,null);assert.equal(v.layout(extended).durationMs,6000);
+ const split=v.split(extended,'p',2500,'p2');assert.equal(v.layout(split).durationMs,6000);
+ const s=v.sampleAt(split,4000).layers[0];assert.equal(s.kind,'image');assert.equal(s.sourceMs,4000);assert.equal(s.mediaTimeMs,0);assert.equal(s.gain,0);
+ assert.equal(v.audio(start,'p',1,false).clips[0].muted,true);
+ assert.throws(()=>v.trim(start,'p',0,v.LIMITS.MAX_IMAGE_CLIP_MS+1));
+});
+test('exported limits and default transitions',()=>{
+ assert.equal(v.LIMITS.MIN_CLIP_MS,100);
+ assert.equal(v.LIMITS.MAX_CLIPS,100);
+ assert.equal(v.LIMITS.MAX_TRANSITION_MS,2000);
+ assert.equal(v.LIMITS.DEFAULT_TRANSITION_MS,400);
+ assert.equal(v.transition(two(),'b','dissolve').clips[1].transition.durationMs,400);
+ assert.equal(v.transition(two(),'b','cut').clips[1].transition.durationMs,0);
+ assert.ok(Object.isFrozen(v.LIMITS));
+});
+test('cached sampling matches full sampling at cut, overlap and end',()=>{
+ let t=two();t=v.transition(t,'b','slide-left',500);
+ t=v.insert(t,{id:'photo',mediaId:'still',kind:'image',inMs:0,outMs:1700});
+ t=v.transition(t,'photo','dip-black',400);
+ const l=v.layout(t);
+ assert.ok(Object.isFrozen(l));assert.ok(Object.isFrozen(l.items));assert.ok(Object.isFrozen(l.items[0].clip));
+ for(const x of [0,5499,5500,5499+250,5999,6000,10999,11099,11100,l.durationMs-1,l.durationMs,l.durationMs+1]){
+  assert.deepEqual(v.sampleLayoutAt(l,x),v.sampleAt(t,x));
+ }
+ assert.equal(v.sampleLayoutAt(v.layout(v.empty()),0).kind,'end');
+ assert.throws(()=>v.sampleLayoutAt(null,0));
+});
+test('legacy clip kind defaults to video; invalid media kind fails',()=>{
+ assert.equal(two().clips[0].kind,'video');
+ assert.throws(()=>v.insert(v.empty(),{...clip('x'),kind:'audio'}));
+});
+
+test('binary cached lookup agrees with independent interval scan on mixed timeline',()=>{
+ let timeline=v.empty();
+ for(let i=0;i<18;i++){
+  const kind=i%3===0?'image':'video',duration=100+((i*137)%900);
+  timeline=v.insert(timeline,{id:'x'+i,mediaId:'m'+i,kind,sourceDurationMs:12000,inMs:i*10,outMs:i*10+duration});
+  timeline=v.transition(timeline,'x'+i,v.TYPES[i%4],250);
+ }
+ const l=v.layout(timeline);
+ for(let ms=0;ms<l.durationMs;ms+=7){
+  const expected=l.items.filter(x=>x.startMs<=ms&&ms<x.endMs);
+  const actual=v.sampleLayoutAt(l,ms);
+  assert.deepEqual(actual.layers.map(x=>x.id),expected.map(x=>x.clip.id));
+  assert.deepEqual(actual.layers.map(x=>x.sourceMs),expected.map(x=>x.clip.inMs+ms-x.startMs));
+ }
+});
