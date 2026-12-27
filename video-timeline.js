@@ -8,20 +8,25 @@
 })(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
  const TYPES=Object.freeze(['cut','dissolve','dip-black','slide-left']);
- const MIN=100, MAX_CLIPS=100, MAX_TRANSITION=2000;
+ const LIMITS=Object.freeze({MIN_CLIP_MS:100,MAX_CLIPS:100,MAX_TRANSITION_MS:2000,DEFAULT_TRANSITION_MS:400,MAX_IMAGE_CLIP_MS:600000});
+ const {MIN_CLIP_MS:MIN,MAX_CLIPS,MAX_TRANSITION_MS:MAX_TRANSITION,DEFAULT_TRANSITION_MS,MAX_IMAGE_CLIP_MS}=LIMITS;
  const assert=(condition,message)=>{if(!condition)throw Error(message)};
  const integer=(x)=>Number.isSafeInteger(x);
  function normalizeClip(c){
   assert(c&&typeof c==='object','Неверный клип');
   assert(typeof c.id==='string'&&c.id.length>0,'Нет ID клипа');
   assert(typeof c.mediaId==='string'&&c.mediaId.length>0,'Нет исходного видео');
-  const {sourceDurationMs,inMs,outMs}=c;
-  assert(integer(sourceDurationMs)&&integer(inMs)&&integer(outMs)&&sourceDurationMs>=MIN&&inMs>=0&&outMs<=sourceDurationMs&&outMs-inMs>=MIN,'Некорректный диапазон клипа');
+  const kind=c.kind??'video';
+  assert(kind==='video'||kind==='image','Неизвестный тип клипа');
+  const {inMs,outMs}=c, sourceDurationMs=kind==='image'?null:c.sourceDurationMs;
+  assert(integer(inMs)&&integer(outMs)&&inMs>=0&&outMs-inMs>=MIN,'Некорректный диапазон клипа');
+  if(kind==='video')assert(integer(sourceDurationMs)&&sourceDurationMs>=MIN&&outMs<=sourceDurationMs,'Выход за длину исходного видео');
+  else assert(outMs-inMs<=MAX_IMAGE_CLIP_MS,'Слишком длительная сцена с фото');
   const t=c.transition??{type:'cut',durationMs:0};
   assert(TYPES.includes(t.type)&&integer(t.durationMs)&&t.durationMs>=0&&t.durationMs<=MAX_TRANSITION,'Некорректный переход');
-  const volume=c.volume??1;
+  const volume=c.volume??(kind==='image'?0:1);
   assert(typeof volume==='number'&&Number.isFinite(volume)&&volume>=0&&volume<=1,'Некорректная громкость');
-  return {id:c.id,mediaId:c.mediaId,sourceDurationMs,inMs,outMs,transition:{type:t.type,durationMs:t.type==='cut'?0:t.durationMs},volume,muted:c.muted===true};
+  return {id:c.id,mediaId:c.mediaId,kind,sourceDurationMs,inMs,outMs,transition:{type:t.type,durationMs:t.type==='cut'?0:t.durationMs},volume:kind==='image'?0:volume,muted:kind==='image'||c.muted===true};
  }
  function normalize(raw){
   assert(raw?.version===1&&Array.isArray(raw.clips)&&raw.clips.length<=MAX_CLIPS,'Некорректный видеотаймлайн');
@@ -46,7 +51,7 @@
  function trim(raw,id,inMs,outMs){
   const t=normalize(raw),i=indexOf(t,id);t.clips[i]=normalizeClip({...t.clips[i],inMs,outMs});return t;
  }
- function transition(raw,id,type,durationMs){
+ function transition(raw,id,type,durationMs=type==='cut'?0:DEFAULT_TRANSITION_MS){
   const t=normalize(raw),i=indexOf(t,id);t.clips[i]=normalizeClip({...t.clips[i],transition:{type,durationMs}});return t;
  }
  function audio(raw,id,volume,muted){
@@ -68,16 +73,24 @@
    const effectiveDurationMs=prev&&c.transition.type!=='cut'?Math.min(c.transition.durationMs,Math.floor(length(prev.clip)/2),Math.floor(length(c)/2)):0;
    const startMs=endMs-effectiveDurationMs;
    endMs=startMs+length(c);
-   items.push({clip:c,startMs,endMs,transitionDurationMs:effectiveDurationMs});
+   Object.freeze(c.transition);Object.freeze(c);
+   items.push(Object.freeze({clip:c,startMs,endMs,transitionDurationMs:effectiveDurationMs}));
   }
-  return {durationMs:endMs,items};
+  return Object.freeze({durationMs:endMs,items:Object.freeze(items)});
  }
- function sampleAt(raw,timeMs){
+ function sampleAt(raw,timeMs){return sampleLayoutAt(layout(raw),timeMs);}
+ function sampleLayoutAt(cachedLayout,timeMs){
   assert(integer(timeMs)&&timeMs>=0,'Неверное время');
-  const {items,durationMs}=layout(raw);
+  assert(cachedLayout&&integer(cachedLayout.durationMs)&&Array.isArray(cachedLayout.items),'Неверный кэш таймлайна');
+  const {items,durationMs}=cachedLayout;
   if(timeMs>=durationMs)return {kind:'end',layers:[],durationMs};
-  const active=items.filter(x=>x.startMs<=timeMs&&timeMs<x.endMs);
-  const sample=x=>({id:x.clip.id,mediaId:x.clip.mediaId,sourceMs:x.clip.inMs+timeMs-x.startMs,opacity:1,translateX:0,gain:x.clip.muted?0:x.clip.volume});
+  // Find the latest clip start with binary search. At most its predecessor overlaps.
+  let lo=0,hi=items.length;
+  while(lo<hi){const mid=Math.floor((lo+hi)/2);if(items[mid].startMs<=timeMs)lo=mid+1;else hi=mid;}
+  const i=lo-1,cur=items[i],prev=items[i-1];
+  assert(cur&&timeMs<cur.endMs,'Кэш таймлайна повреждён');
+  const active=prev&&timeMs<prev.endMs?[prev,cur]:[cur];
+  const sample=x=>{const sourceMs=x.clip.inMs+timeMs-x.startMs;return {id:x.clip.id,mediaId:x.clip.mediaId,kind:x.clip.kind,sourceMs,mediaTimeMs:x.clip.kind==='image'?0:sourceMs,opacity:1,translateX:0,gain:x.clip.muted?0:x.clip.volume};};
   const layers=active.map(sample);
   if(layers.length===1)return {kind:'single',layers,durationMs};
   assert(layers.length===2,'Ошибка пересечения клипов');
@@ -91,5 +104,5 @@
   else if(type==='slide-left'){a.translateX=-p;b.translateX=1-p;}
   return {kind:type,progress:p,layers,durationMs};
  }
- return Object.freeze({TYPES,empty,normalize,insert,remove,move,trim,split,transition,audio,layout,sampleAt});
+ return Object.freeze({TYPES,LIMITS,empty,normalize,insert,remove,move,trim,split,transition,audio,layout,sampleAt,sampleLayoutAt});
 });
