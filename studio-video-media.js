@@ -22,11 +22,22 @@
  function clearVideo(v){v.pause();v.removeAttribute('src');v.load()}
  function createMediaStore(){
   let serial=0,disposed=false;const records=new Map();
-  async function importMedia(file,{signal,restoreId}={}){
+  async function importMedia(file,{signal,restoreId,forceKind}={}){
    check(signal);if(disposed)throw Error('Хранилище закрыто');if(!file||!(file.size>0))throw Error('Файл пуст');
-   const url=URL.createObjectURL(file);let img,v,record;
+   const url=URL.createObjectURL(file);let img,v,record,decodeContext;
    try{
-    if(file.type.startsWith('image/')||/\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(file.name||'')){
+    if(forceKind==='audio'||file.type.startsWith('audio/')){
+     if(file.size>32*1024*1024)throw Error('Аудиофайл больше 32 МБ');
+     const Offline=globalThis.OfflineAudioContext||globalThis.webkitOfflineAudioContext;
+     const Audio=globalThis.AudioContext||globalThis.webkitAudioContext;
+     if(!Offline&&!Audio)throw Error('Декодирование аудио не поддерживается');
+     decodeContext=Offline?new Offline(1,1,44100):new Audio();
+     const bytes=await file.arrayBuffer();check(signal);
+     const buffer=await decodeContext.decodeAudioData(bytes);check(signal);
+     const durationMs=Math.floor(buffer.duration*1000);
+     if(!Number.isSafeInteger(durationMs)||durationMs<100||durationMs>300000)throw Error('Длительность аудио должна быть от 0,1 с до 5 минут');
+     record={kind:'audio',durationMs,width:0,height:0,poster:null,buffer};
+    }else if(file.type.startsWith('image/')||/\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(file.name||'')){
      img=new Image();img.src=url;await waitFor(img,['load'],()=>img.complete&&img.naturalWidth>0,signal);
      record={kind:'image',durationMs:null,width:img.naturalWidth,height:img.naturalHeight,poster:file,img};
     }else{
@@ -40,18 +51,18 @@
     if(typeof mediaId!=='string'||!mediaId||records.has(mediaId))throw Error('Повтор ID медиа');
     const item={...record,mediaId,name:file.name,url,file};records.set(mediaId,item);
     const {kind,durationMs,width,height,poster}=item;return {mediaId,name:file.name,kind,durationMs,width,height,poster};
-   }catch(e){URL.revokeObjectURL(url);throw e}finally{if(v)clearVideo(v)}
+   }catch(e){URL.revokeObjectURL(url);throw e}finally{if(v)clearVideo(v);if(decodeContext?.close)decodeContext.close().catch(()=>{})}
   }
   function remove(id){const m=records.get(id);if(m){URL.revokeObjectURL(m.url);records.delete(id)}}
   function files(ids){return [...new Set(ids)].map(id=>{const r=records.get(id);if(!r)throw Error('Исходник отсутствует: '+id);return {mediaId:id,kind:r.kind,durationMs:r.durationMs,width:r.width,height:r.height,file:r.file}})}
   function detach(){const list=[...records.values()];records.clear();return list}
   async function prepareRestore(entries,{signal}={}){
-   check(signal);if(disposed)throw abortError();if(!Array.isArray(entries)||entries.length>100)throw Error('Неверный список исходников');
+   check(signal);if(disposed)throw abortError();if(!Array.isArray(entries)||entries.length>116)throw Error('Неверный список исходников');
    const staged=createMediaStore(),metadata=[];let finished=false;
    try{
     for(const e of entries){
      check(signal);if(typeof e?.mediaId!=='string'||!e.mediaId||!e.file||typeof e.file.name!=='string')throw Error('Неверный исходник');
-     const decoded=await staged.importMedia(e.file,{signal,restoreId:e.mediaId});
+     const decoded=await staged.importMedia(e.file,{signal,restoreId:e.mediaId,forceKind:e.kind==='audio'?'audio':undefined});
      if(decoded.kind!==e.kind||decoded.durationMs!==e.durationMs||decoded.width!==e.width||decoded.height!==e.height)throw Error('Метаданные исходника изменились: '+e.file.name);
      metadata.push(decoded);
     }
@@ -72,10 +83,22 @@
  function createRenderer({timelineApi:V,media,audioDestination='speaker'}){
   let canvas=null,ctx=null,ac=null,dest=null,silence=null,silenceGain=null,activeToken=0,playing=false,disposed=false;const slots=[];
   const LOOKAHEAD_MS=800;
+  let audioSchedule=null;const extraAudio=[];
   function attach(target){if(!target||!target.getContext)throw Error('Canvas недоступен');canvas=target;ctx=target.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas 2D недоступен')}
   function mute(slot){if(slot.gain&&ac)slot.gain.gain.setValueAtTime(0,ac.currentTime);slot.v.muted=!slot.gain;slot.v.pause()}
   function cancelWarm(slot){if(slot.warm){slot.warm.controller.abort();slot.warm=null}}
-  function stopPlayback(){playing=false;activeToken++;for(const s of slots){cancelWarm(s);mute(s)}}
+  function stopExtraAudio(){audioSchedule=null;for(const n of extraAudio.splice(0)){try{n.source.stop()}catch{}try{n.source.disconnect();n.gain.disconnect()}catch{}}}
+  function syncExtraAudio(layout,timeMs){
+   if(!ac||!playing||!V.audioSegments)return;
+   if(audioSchedule?.layout===layout&&Math.abs((ac.currentTime-audioSchedule.acStart)*1000+audioSchedule.timeMs-timeMs)<180)return;
+   stopExtraAudio();const acStart=ac.currentTime+0.015;audioSchedule={layout,timeMs,acStart};
+   for(const seg of V.audioSegments(layout,timeMs)){
+    const rec=media.get(seg.mediaId);if(!rec?.buffer)throw Error('Не найден декодированный звук');
+    const source=ac.createBufferSource(),gain=ac.createGain();source.buffer=rec.buffer;gain.gain.value=seg.volume;source.connect(gain);gain.connect(dest);
+    extraAudio.push({source,gain});source.start(acStart+seg.delayMs/1000,seg.offsetMs/1000,seg.durationMs/1000);
+   }
+  }
+  function stopPlayback(){stopExtraAudio();playing=false;activeToken++;for(const s of slots){cancelWarm(s);mute(s)}}
   function connect(slot){
    if(!ac||slot.gain)return;
    const src=ac.createMediaElementSource(slot.v),gain=ac.createGain();gain.gain.value=0;src.connect(gain);gain.connect(dest);slot.source=src;slot.gain=gain;slot.v.muted=false;
@@ -171,6 +194,7 @@
     }));
    }else for(const p of prepared)if(p.slot)mute(p.slot);
    check(signal);if(token!==activeToken)throw abortError();
+   if(play&&playing)syncExtraAudio(layout,timeMs);else stopExtraAudio();
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
    for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);drawCover(ctx,p.source,w,h)}finally{ctx.restore()}}
    if(play&&playing)warmUpcoming(layout,timeMs,used);
