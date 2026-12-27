@@ -74,6 +74,7 @@
     let exportAbort = null;
     let uid = 1;
     let geometryKey = null, mediaRev = 0, latestFrameId = -1;
+    let persistenceApi = null, unsubscribePersistence = null, lastSaveStatus = null, zipBusy = false;
     const nextClipId = () => `clip-${Date.now().toString(36)}-${uid++}`;
 
     // Build DOM skeleton
@@ -89,6 +90,7 @@
               <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
               <button class="ths-v06-tab" data-tab="script" type="button">Сценарий v0.5</button>
             </div>
+            <button class="ths-v06-save-pill" data-act="open-project" data-el="save-pill" type="button" hidden title="Статус автосохранения и ZIP монтажа">Нет черновика</button>
           </div>
           <div class="ths-v06-top-actions">
             <select class="ths-v06-select" data-el="aspect" aria-label="Формат кадра">
@@ -100,6 +102,7 @@
             <button class="ths-v06-btn ths-v06-icon" data-act="undo" type="button" title="Отменить">↶</button>
             <button class="ths-v06-btn ths-v06-icon" data-act="redo" type="button" title="Повторить">↷</button>
             <button class="ths-v06-btn" data-act="new-montage" type="button">Новый</button>
+            <button class="ths-v06-btn" data-act="open-project" data-el="btn-zip" type="button" hidden title="Сохранить или открыть ZIP монтажа">ZIP</button>
             <button class="ths-v06-btn ths-v06-gold" data-act="open-export" type="button">Экспорт</button>
           </div>
         </header>
@@ -591,6 +594,204 @@
       });
     }
 
+    function fmtSaveClock(ts, withSec = false) {
+      try {
+        const d = new Date(ts);
+        return d.toLocaleTimeString('ru-RU', withSec
+          ? { hour: '2-digit', minute: '2-digit', second: '2-digit' }
+          : { hour: '2-digit', minute: '2-digit' });
+      } catch {
+        return '';
+      }
+    }
+
+    function describeSaveStatus(st) {
+      if (!st) return { short: 'Нет черновика', full: 'Нет сохранённого черновика', cls: '' };
+      if (st.state === 'loading') return { short: 'Загрузка…', full: 'Восстановление локального черновика…', cls: 'is-saving' };
+      if (st.state === 'pending' || st.state === 'saving') return { short: 'Сохранение…', full: 'Сохранение черновика в браузере…', cls: 'is-saving' };
+      if (st.state === 'error') {
+        const msg = st.message || 'Автосохранение недоступно';
+        return { short: '⚠ Ошибка', full: `Ошибка сохранения: ${msg}. Рекомендуем сохранить ZIP.`, cls: 'is-error' };
+      }
+      if (st.savedAt === null || st.savedAt === undefined) {
+        return { short: 'Нет черновика', full: 'Нет сохранённого черновика', cls: '' };
+      }
+      return {
+        short: `Сохранено ${fmtSaveClock(st.savedAt, false)}`,
+        full: `Локальный черновик сохранён в ${fmtSaveClock(st.savedAt, true)}`,
+        cls: 'is-saved'
+      };
+    }
+
+    function updateSaveIndicators(st) {
+      lastSaveStatus = st;
+      const pill = q('[data-el="save-pill"]');
+      if (!pill) return;
+      const info = describeSaveStatus(st);
+      pill.textContent = info.short;
+      pill.title = info.full;
+      pill.className = `ths-v06-save-pill ${info.cls}`.trim();
+      const sheetStatus = q('[data-el="proj-status-text"]');
+      if (sheetStatus) {
+        sheetStatus.textContent = info.full;
+        sheetStatus.className = `ths-v06-info ${info.cls}`.trim();
+      }
+    }
+
+    function openProjectSheet() {
+      if (!persistenceApi) {
+        showToast('Модуль сохранения недоступен');
+        return;
+      }
+      const info = describeSaveStatus(lastSaveStatus || persistenceApi.getStatus?.());
+      const canShareApi = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+      const hasClips = bridge.getState().timeline.clips.length > 0;
+
+      openSheet('Проект и ZIP (монтаж)', `
+        <div class="ths-v06-info ${info.cls}" data-el="proj-status-text">${escapeHtml(info.full)}</div>
+        <div class="ths-v06-field-row">
+          <button type="button" class="ths-v06-btn" data-act="proj-flush" style="flex:1;">Сохранить сейчас</button>
+          <button type="button" class="ths-v06-btn ths-v06-gold" data-act="proj-export-zip" style="flex:1;" ${!hasClips ? 'disabled' : ''}>Скачать ZIP</button>
+        </div>
+        <div class="ths-v06-field-row">
+          <button type="button" class="ths-v06-btn" data-act="proj-import-pick" style="flex:1;">Открыть ZIP монтажа</button>
+          <button type="button" class="ths-v06-btn" data-act="proj-share-zip" ${!canShareApi || !hasClips ? 'disabled' : ''}>Поделиться ZIP</button>
+          <input type="file" data-el="zip-file-input" accept=".zip,application/zip" hidden>
+        </div>
+        <div class="ths-v06-confirm-box" data-el="zip-confirm-box" hidden>
+          <div data-el="zip-confirm-text"></div>
+          <div class="ths-v06-field-row" style="margin-top:8px;">
+            <button type="button" class="ths-v06-btn ths-v06-danger" data-act="zip-confirm-yes" style="flex:1;">Заменить монтаж</button>
+            <button type="button" class="ths-v06-btn" data-act="zip-confirm-no">Отмена</button>
+          </div>
+        </div>
+        <div class="ths-v06-info" data-el="zip-feedback">
+          Архив <strong>THS-Montage.zip</strong> (до 64 МБ) содержит только клипы и медиа монтажа. Сценарий v0.5 сохраняется отдельно и не затрагивается.
+        </div>
+      `);
+
+      let pendingZipFile = null;
+      const setSheetBusy = (busy, msg) => {
+        zipBusy = busy;
+        container.querySelectorAll('[data-el="sheet-body"] button').forEach(b => {
+          if (b.dataset.act === 'proj-export-zip' || b.dataset.act === 'proj-share-zip') {
+            const empty = bridge.getState().timeline.clips.length === 0;
+            b.disabled = busy || empty || (b.dataset.act === 'proj-share-zip' && !canShareApi);
+          } else {
+            b.disabled = busy;
+          }
+        });
+        if (msg) {
+          const fb = q('[data-el="zip-feedback"]');
+          if (fb) fb.textContent = msg;
+        }
+      };
+
+      const runImport = async (file, confirmReplace) => {
+        setSheetBusy(true, `Проверка и импорт ${file.name}…`);
+        try {
+          await persistenceApi.importZip(file, { confirmReplace });
+          pendingZipFile = null;
+          closeSheet();
+          showToast(`Монтаж восстановлен из ${file.name}`);
+        } catch (err) {
+          const msg = err?.message || 'Не удалось открыть ZIP монтажа';
+          setSheetBusy(false, `Ошибка импорта: ${msg}`);
+          showToast(msg);
+        } finally {
+          zipBusy = false;
+        }
+      };
+
+      q('[data-act="proj-flush"]').addEventListener('click', async () => {
+        if (zipBusy) return;
+        setSheetBusy(true, 'Сохранение черновика…');
+        try {
+          const ok = await persistenceApi.flush();
+          setSheetBusy(false, ok ? 'Локальный черновик сохранён.' : 'Черновик не сохранён — проверьте статус выше.');
+          if (ok) showToast('Черновик сохранён');
+        } catch (err) {
+          const msg = err?.message || 'Ошибка сохранения';
+          setSheetBusy(false, msg);
+          showToast(msg);
+        }
+      });
+
+      q('[data-act="proj-export-zip"]').addEventListener('click', async () => {
+        if (zipBusy) return;
+        setSheetBusy(true, 'Сборка THS-Montage.zip…');
+        try {
+          const blob = await persistenceApi.exportZip();
+          if (!blob || !blob.size) throw new Error('Архив пуст');
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'THS-Montage.zip';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          setSheetBusy(false, `Готово: THS-Montage.zip (${(blob.size / (1024 * 1024)).toFixed(2)} МБ).`);
+        } catch (err) {
+          const msg = err?.message || 'Ошибка сборки ZIP';
+          setSheetBusy(false, msg);
+          showToast(msg);
+        }
+      });
+
+      q('[data-act="proj-share-zip"]').addEventListener('click', async () => {
+        if (zipBusy || !canShareApi) return;
+        setSheetBusy(true, 'Подготовка THS-Montage.zip для отправки…');
+        try {
+          const blob = await persistenceApi.exportZip();
+          const file = new File([blob], 'THS-Montage.zip', { type: 'application/zip' });
+          if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+            setSheetBusy(false, 'Браузер не поддерживает отправку ZIP-файлов — используйте «Скачать ZIP».');
+            return;
+          }
+          await navigator.share({ files: [file], title: 'THS-Montage.zip' });
+          setSheetBusy(false, 'Меню «Поделиться» открыто.');
+        } catch (err) {
+          const msg = err?.name === 'AbortError' ? 'Отправка отменена.' : (err?.message || 'Не удалось поделиться ZIP');
+          setSheetBusy(false, msg);
+        }
+      });
+
+      const zipInput = q('[data-el="zip-file-input"]');
+      q('[data-act="proj-import-pick"]').addEventListener('click', () => {
+        if (!zipBusy) zipInput.click();
+      });
+
+      zipInput.addEventListener('change', (ev) => {
+        const file = ev.target.files?.[0];
+        zipInput.value = '';
+        if (!file) return;
+        const nonEmpty = bridge.getState().timeline.clips.length > 0;
+        if (nonEmpty) {
+          pendingZipFile = file;
+          const box = q('[data-el="zip-confirm-box"]');
+          q('[data-el="zip-confirm-text"]').textContent =
+            `Заменить текущий монтаж архивом «${file.name}»? Сценарий v0.5 не будет затронут.`;
+          box.hidden = false;
+        } else {
+          void runImport(file, false);
+        }
+      });
+
+      q('[data-act="zip-confirm-yes"]').addEventListener('click', () => {
+        if (!pendingZipFile || zipBusy) return;
+        q('[data-el="zip-confirm-box"]').hidden = true;
+        void runImport(pendingZipFile, true);
+      });
+
+      q('[data-act="zip-confirm-no"]').addEventListener('click', () => {
+        pendingZipFile = null;
+        q('[data-el="zip-confirm-box"]').hidden = true;
+        const fb = q('[data-el="zip-feedback"]');
+        if (fb) fb.textContent = 'Импорт отменён. Текущий монтаж не изменён.';
+      });
+    }
+
     function openExportSheet() {
       const st = bridge.getState();
       const caps = bridge.exportCapabilities();
@@ -835,6 +1036,8 @@
         }
       } else if (act === 'open-export') {
         openExportSheet();
+      } else if (act === 'open-project') {
+        openProjectSheet();
       }
     });
 
@@ -893,7 +1096,28 @@
           q('[data-view="script"]').hidden = uiState.mode !== 'script';
         }
       },
+      attachPersistence(api) {
+        unsubscribePersistence?.();
+        unsubscribePersistence = null;
+        persistenceApi = api || null;
+        const pill = q('[data-el="save-pill"]');
+        const btnZip = q('[data-el="btn-zip"]');
+        if (!persistenceApi) {
+          if (pill) pill.hidden = true;
+          if (btnZip) btnZip.hidden = true;
+          return;
+        }
+        if (pill) pill.hidden = false;
+        if (btnZip) btnZip.hidden = false;
+        if (typeof persistenceApi.subscribe === 'function') {
+          unsubscribePersistence = persistenceApi.subscribe((st) => updateSaveIndicators(st));
+        } else if (typeof persistenceApi.getStatus === 'function') {
+          updateSaveIndicators(persistenceApi.getStatus());
+        }
+      },
       destroy() {
+        unsubscribePersistence?.();
+        unsubscribePersistence = null;
         unsubscribe?.();
         clearTimeout(toastTimer);
         if (exportAbort) exportAbort.abort();
