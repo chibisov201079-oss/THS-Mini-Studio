@@ -75,7 +75,7 @@
     let uid = 1;
     let geometryKey = null, mediaRev = 0, latestFrameId = -1;
     let persistenceApi = null, unsubscribePersistence = null, lastSaveStatus = null, zipBusy = false;
-    let voiceAbort=null,voiceSession=null,voiceTimer=null;const audioClips=st=>st.timeline.audioClips||[];
+    let voiceAbort=null,voiceSession=null,voiceTimer=null;const audioClips=st=>st.timeline.audioClips||[],titleClips=st=>st.timeline.titleClips||[];
     const nextClipId = () => `clip-${Date.now().toString(36)}-${uid++}`;
 
     // Build DOM skeleton
@@ -85,7 +85,7 @@
           <div class="ths-v06-brand-group">
             <div class="ths-v06-brand">
               <span class="ths-v06-dot"></span>
-              <span>THS v0.7</span>
+              <span>THS v0.8</span>
             </div>
             <div class="ths-v06-tabs" role="tablist">
               <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
@@ -147,6 +147,7 @@
               <button class="ths-v06-btn ths-v06-gold" data-act="add-audio" type="button">♪ Добавить звук</button>
               <button class="ths-v06-btn" data-act="record-voice" type="button">🎙 Записать голос</button>
               <button class="ths-v06-btn" data-act="audio-list" type="button">Дорожки <span data-el="audio-count">0</span></button>
+              <button class="ths-v06-btn ths-v06-gold" data-act="title-list" type="button">＋ Текст</button>
               <input data-el="audio-file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm" hidden>
             </div>
             <div class="ths-v06-timeline-scroll" data-el="timeline-scroll">
@@ -154,6 +155,7 @@
                 <div class="ths-v06-ruler" data-el="ruler"></div>
                 <div class="ths-v06-track" data-el="track"></div>
                 <div class="ths-v06-audio-lane" data-el="audio-lane" hidden></div>
+                <div class="ths-v06-title-lane" data-el="title-lane" hidden></div>
                 <div class="ths-v06-playhead" data-el="playhead">
                   <div class="ths-v06-playhead-knob" data-el="playhead-knob">▼</div>
                 </div>
@@ -164,6 +166,7 @@
           <section class="ths-v06-action-bar">
             <button class="ths-v06-btn" data-act="split" type="button">✂ Разделить</button>
             <button class="ths-v06-btn" data-act="trim" type="button">↔ Обрезать</button>
+            <button class="ths-v06-btn ths-v06-gold" data-act="visual" type="button">🎬 Движение</button>
             <button class="ths-v06-btn" data-act="insert-before" type="button">＋ До</button>
             <button class="ths-v06-btn" data-act="insert-after" type="button">＋ После</button>
             <button class="ths-v06-btn" data-act="move-left" type="button">← Влево</button>
@@ -307,8 +310,8 @@
       const tlCanvas = q('[data-el="timeline-canvas"]');
       const ruler = q('[data-el="ruler"]');
       const track = q('[data-el="track"]');
-      const audio=audioClips(st),audioEnd=audio.reduce((end,a)=>Math.max(end,a.startMs+a.outMs-a.inMs),0);
-      const durMs = Math.max(st.layout.durationMs, Math.min(audioEnd,Math.max(st.layout.durationMs+300000,300000)),4000);
+      const audio=audioClips(st),titles=titleClips(st),audioEnd=audio.reduce((end,a)=>Math.max(end,a.startMs+a.outMs-a.inMs),0),titleEnd=titles.reduce((end,t)=>Math.max(end,t.endMs),0);
+      const durMs = Math.max(st.layout.durationMs, Math.min(Math.max(audioEnd,titleEnd),Math.max(st.layout.durationMs+300000,300000)),4000);
       q('[data-el="audio-count"]').textContent=audio.length;
       const widthPx = Math.max(320, Math.ceil((durMs / 1000) * uiState.pxPerSec) + 80);
       tlCanvas.style.width = `${widthPx}px`;
@@ -407,6 +410,10 @@
         el.textContent=(a.role==='voice'?'🎙 ':'♪ ')+(uiState.mediaMeta.get(a.mediaId)?.name||'Аудио')+(a.muted?' 🔇':'');
         el.title='Настроить аудио';el.addEventListener('click',()=>openExternalAudioEdit(a.id));lane.append(el);
       }
+      const titleLane=q('[data-el="title-lane"]');titleLane.replaceChildren();titleLane.hidden=!titles.length;tlCanvas.classList.toggle('has-titles',titles.length>0);
+      for(const t of titles){const el=document.createElement('button');el.type='button';el.className='ths-v06-title-clip';
+        el.style.left=(t.startMs/1000*uiState.pxPerSec)+'px';el.style.width=Math.max(38,(t.endMs-t.startMs)/1000*uiState.pxPerSec)+'px';
+        el.textContent='T · '+t.text;el.title='Изменить титр';el.onclick=()=>openTitleEdit(t.id);titleLane.append(el)}
       }
       // Playhead & timecode
       q('[data-el="playhead"]').style.left = `${(st.playheadMs / 1000) * uiState.pxPerSec}px`;
@@ -421,6 +428,7 @@
       q('[data-act="play-toggle"]').disabled = st.layout.durationMs === 0;
       q('[data-act="split"]').disabled = !computeSplitTarget(st);
       q('[data-act="trim"]').disabled = !selItem;
+      q('[data-act="visual"]').disabled=!selItem;
       q('[data-act="move-left"]').disabled = selIdx <= 0;
       q('[data-act="move-right"]').disabled = selIdx < 0 || selIdx >= clips.length - 1;
       q('[data-act="audio"]').disabled = !selItem;
@@ -671,6 +679,55 @@
       showToast('Добавлен звук: '+file.name);
       openExternalAudioEdit(id);
     }
+
+    const motionLabels={'none':'Без движения','zoom-in':'Плавное приближение','zoom-out':'Плавное отдаление','pan-left':'Панорама влево','pan-right':'Панорама вправо','pan-up':'Панорама вверх','pan-down':'Панорама вниз'};
+    function openVisualSheet(){
+      bridge.pause();const item=getSelectedLayoutItem(bridge.getState());if(!item){showToast('Выберите фото или видео');return}
+      const c=item.clip,current=c.visual||{fit:'cover',motion:'none'};
+      const opts=(values,selected,labels)=>values.map(v=>`<option value="${v}" ${v===selected?'selected':''}>${labels[v]}</option>`).join('');
+      openSheet('Движение и кадрирование',`
+        <div class="ths-v06-info">Эффект будет виден в просмотре и в готовом видео. Исходник не изменяется.</div>
+        <label class="ths-v06-label">Масштаб кадра <select class="ths-v06-select" data-el="visual-fit">${opts(['cover','contain'],current.fit,{cover:'Заполнить экран (с обрезкой)',contain:'Вписать полностью'})}</select></label>
+        <label class="ths-v06-label">Движение <select class="ths-v06-select" data-el="visual-motion">${opts(Object.keys(motionLabels),current.motion,motionLabels)}</select></label>
+        <div class="ths-v06-field-row"><button class="ths-v06-btn ths-v06-gold" type="button" data-act="visual-apply">Применить</button><button class="ths-v06-btn" type="button" data-act="visual-reset">Сбросить</button></div>
+      `);
+      q('[data-act="visual-apply"]').onclick=()=>{bridge.dispatch({type:'setVisual',id:c.id,visual:{fit:q('[data-el="visual-fit"]').value,motion:q('[data-el="visual-motion"]').value}});closeSheet();bridge.seek(Math.min(item.endMs-1,item.startMs+Math.floor((item.endMs-item.startMs)/2)));showToast('Эффект применён')};
+      q('[data-act="visual-reset"]').onclick=()=>{bridge.dispatch({type:'setVisual',id:c.id,visual:null});closeSheet();showToast('Эффект сброшен')};
+    }
+    function openTitleList(){
+      bridge.pause();const st=bridge.getState();if(!st.layout.durationMs){showToast('Сначала добавьте фото или видео');return}
+      const list=titleClips(st);if(!list.length){openTitleEdit(null);return}
+      openSheet('Текст и титры',`<div class="ths-v06-info">Титры печатаются в самом видео, отдельно от звука и фото.</div><div data-el="title-list-host"></div><button type="button" class="ths-v06-btn ths-v06-gold" data-act="title-add">＋ Новый титр</button>`);
+      const host=q('[data-el="title-list-host"]');
+      for(const t of list){const el=document.createElement('button');el.type='button';el.className='ths-v06-btn ths-v06-audio-list-item';el.textContent=t.text+' · '+(t.startMs/1000).toFixed(2)+'–'+(t.endMs/1000).toFixed(2)+'с';el.onclick=()=>openTitleEdit(t.id);host.append(el)}
+      q('[data-act="title-add"]').onclick=()=>openTitleEdit(null);
+    }
+    function openTitleEdit(id){
+      bridge.pause();const st=bridge.getState(),existing=titleClips(st).find(t=>t.id===id),duration=st.layout.durationMs;
+      if(!duration&&!existing){showToast('Нет видеоряда');return}
+      const start=st.playheadMs<duration-100?st.playheadMs:0,t=existing||{id:nextClipId(),text:'',startMs:start,endMs:Math.min(duration,start+3000),position:'bottom',style:'ths',size:'medium',fade:true};
+      const opts=(labels,selected)=>Object.entries(labels).map(([v,l])=>`<option value="${v}" ${v===selected?'selected':''}>${l}</option>`).join('');
+      openSheet(existing?'Редактировать титр':'Добавить титр',`
+       <label class="ths-v06-label">Текст (до 240 символов)<textarea class="ths-v06-title-input" data-el="title-text" maxlength="240" rows="3">${escapeHtml(t.text)}</textarea></label>
+       <div class="ths-v06-field-row"><label class="ths-v06-label">Начало, с<input type="number" min="0" step="0.01" data-el="title-start" value="${t.startMs/1000}"></label><label class="ths-v06-label">Конец, с<input type="number" min="0.1" step="0.01" data-el="title-end" value="${t.endMs/1000}"></label></div>
+       <label class="ths-v06-label">Положение <select class="ths-v06-select" data-el="title-position">${opts({top:'Сверху',center:'В центре',bottom:'Снизу'},t.position)}</select></label>
+       <label class="ths-v06-label">Стиль <select class="ths-v06-select" data-el="title-style">${opts({ths:'THS — золото',white:'Белый титр',subtitle:'Субтитры на тёмном фоне'},t.style)}</select></label>
+       <label class="ths-v06-label">Размер <select class="ths-v06-select" data-el="title-size">${opts({small:'Малый',medium:'Средний',large:'Крупный'},t.size)}</select></label>
+       <label><input type="checkbox" data-el="title-fade" ${t.fade?'checked':''}> Плавное появление и исчезновение</label>
+       <div class="ths-v06-field-row"><button class="ths-v06-btn ths-v06-gold" type="button" data-act="title-apply">Применить</button>${existing?'<button class="ths-v06-btn ths-v06-danger" type="button" data-act="title-remove">Удалить</button>':''}</div>
+      `);
+      q('[data-act="title-apply"]').onclick=()=>{
+       try{const value=s=>q(s).value.trim()===''?NaN:Math.round(Number(q(s).value)*1000);
+        const data={id:t.id,text:q('[data-el="title-text"]').value,startMs:value('[data-el="title-start"]'),endMs:value('[data-el="title-end"]'),position:q('[data-el="title-position"]').value,style:q('[data-el="title-style"]').value,size:q('[data-el="title-size"]').value,fade:q('[data-el="title-fade"]').checked};
+        const current=bridge.getState();if(data.endMs>current.layout.durationMs)throw Error('Конец титра должен быть внутри видеоряда');
+        if(existing){timelineApi.updateTitle(current.timeline,t.id,data);bridge.dispatch({type:'updateTitle',id:t.id,patch:data})}
+        else{timelineApi.insertTitle(current.timeline,data);bridge.dispatch({type:'insertTitle',title:data})}
+        closeSheet();bridge.seek(Math.floor((data.startMs+data.endMs)/2));showToast('Титр добавлен');
+       }catch(e){showToast(e.message)}
+      };
+      if(existing)q('[data-act="title-remove"]').onclick=()=>{bridge.dispatch({type:'removeTitle',id:t.id});closeSheet();showToast('Титр удалён')};
+    }
+
     function openExternalAudioList(){
       bridge.pause();const list=audioClips(bridge.getState());
       openSheet('Аудиодорожки',`
@@ -737,7 +794,7 @@
       }
       const info = describeSaveStatus(lastSaveStatus || persistenceApi.getStatus?.());
       const canShareApi = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
-      const hasClips = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0;
+      const hasClips = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0 || titleClips(bridge.getState()).length>0;
 
       openSheet('Проект и ZIP (монтаж)', `
         <div class="ths-v06-info ${info.cls}" data-el="proj-status-text">${escapeHtml(info.full)}</div>
@@ -767,7 +824,7 @@
         zipBusy = busy;
         container.querySelectorAll('[data-el="sheet-body"] button').forEach(b => {
           if (b.dataset.act === 'proj-export-zip' || b.dataset.act === 'proj-share-zip') {
-            const empty = bridge.getState().timeline.clips.length === 0 && audioClips(bridge.getState()).length===0;
+            const empty = bridge.getState().timeline.clips.length === 0 && audioClips(bridge.getState()).length===0 && titleClips(bridge.getState()).length===0;
             b.disabled = busy || empty || (b.dataset.act === 'proj-share-zip' && !canShareApi);
           } else {
             b.disabled = busy;
@@ -858,7 +915,7 @@
         const file = ev.target.files?.[0];
         zipInput.value = '';
         if (!file) return;
-        const nonEmpty = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0;
+        const nonEmpty = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0 || titleClips(bridge.getState()).length>0;
         if (nonEmpty) {
           pendingZipFile = file;
           const box = q('[data-el="zip-confirm-box"]');
@@ -893,7 +950,7 @@
         ? (caps.preferredMime === 'video/mp4' ? 'MP4 (кодек выбирает браузер)' : 'MP4 (H.264 + AAC)')
         : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
 
-      openSheet('Экспорт видео (v0.7)', `
+      openSheet('Экспорт видео (v0.8)', `
         <div class="ths-v06-pill-grid" data-el="exp-res">
           <button type="button" class="ths-v06-choice active" data-res="720p">720p (быстрее)</button>
           <button type="button" class="ths-v06-choice" data-res="1080p">1080p (Full HD)</button>
@@ -1099,11 +1156,16 @@
         openVoiceSheet();
       } else if(act==='audio-list'){
         openExternalAudioList();
+      } else if(act==='title-list'){
+        openTitleList();
+      } else if(act==='visual'){
+        openVisualSheet();
       } else if (act === 'new-montage') {
-        if((st.timeline.clips.length||audioClips(st).length)&&!confirm('Создать новый пустой монтаж? Сохраните ZIP, если хотите оставить копию.'))return;
+        if((st.timeline.clips.length||audioClips(st).length||titleClips(st).length)&&!confirm('Создать новый пустой монтаж? Сохраните ZIP, если хотите оставить копию.'))return;
         bridge.pause();
         if (typeof options.onNewMontage === 'function') options.onNewMontage();
         else {
+          for(const t of [...titleClips(st)])bridge.dispatch({type:'removeTitle',id:t.id});
           for(const a of [...audioClips(st)])bridge.dispatch({type:'removeAudio',id:a.id});
           for (const c of [...st.timeline.clips]) {
             bridge.dispatch({ type: 'remove', id: c.id });
