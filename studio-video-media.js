@@ -49,10 +49,12 @@
   const k=Math.max(w/sw,h/sh);ctx.drawImage(source,(w-sw*k)/2,(h-sh*k)/2,sw*k,sh*k);
  }
  function createRenderer({timelineApi:V,media,audioDestination='speaker'}){
-  let canvas=null,ctx=null,ac=null,dest=null,activeToken=0,playing=false,disposed=false;const slots=[];
+  let canvas=null,ctx=null,ac=null,dest=null,silence=null,silenceGain=null,activeToken=0,playing=false,disposed=false;const slots=[];
+  const LOOKAHEAD_MS=800;
   function attach(target){if(!target||!target.getContext)throw Error('Canvas недоступен');canvas=target;ctx=target.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas 2D недоступен')}
   function mute(slot){if(slot.gain&&ac)slot.gain.gain.setValueAtTime(0,ac.currentTime);slot.v.muted=!slot.gain;slot.v.pause()}
-  function stopPlayback(){playing=false;activeToken++;for(const s of slots)mute(s)}
+  function cancelWarm(slot){if(slot.warm){slot.warm.controller.abort();slot.warm=null}}
+  function stopPlayback(){playing=false;activeToken++;for(const s of slots){cancelWarm(s);mute(s)}}
   function connect(slot){
    if(!ac||slot.gain)return;
    const src=ac.createMediaElementSource(slot.v),gain=ac.createGain();gain.gain.value=0;src.connect(gain);gain.connect(dest);slot.source=src;slot.gain=gain;slot.v.muted=false;
@@ -60,24 +62,72 @@
   async function startPlayback(){
    if(disposed)throw Error('Рендер закрыт');const Audio=globalThis.AudioContext||globalThis.webkitAudioContext;
    if(!Audio)throw Error('Web Audio не поддерживается');
-   if(!ac){ac=new Audio();dest=audioDestination==='stream'?ac.createMediaStreamDestination():ac.destination;for(const slot of slots)connect(slot)}
+   if(!ac){
+    ac=new Audio();dest=audioDestination==='stream'?ac.createMediaStreamDestination():ac.destination;
+    // Keep the stream's audio clock alive during images and all-muted clips.
+    if(audioDestination==='stream'){
+     silenceGain=ac.createGain();silenceGain.gain.value=0;silenceGain.connect(dest);
+     if(typeof ac.createConstantSource==='function'){silence=ac.createConstantSource();silence.offset.value=0}
+     else{silence=ac.createBufferSource();silence.buffer=ac.createBuffer(1,128,ac.sampleRate);silence.loop=true}
+     silence.connect(silenceGain);silence.start();
+    }
+    for(const slot of slots)connect(slot)
+   }
    if(ac.state!=='running')await ac.resume();if(ac.state!=='running')throw Error('Не удалось запустить аудио');playing=true;
   }
   function assign(layer,used){
    let slot=slots.find(s=>s.clipId===layer.id&&!used.has(s));
    if(!slot)slot=slots.find(s=>!used.has(s)&&!s.reserved);
    if(!slot){if(slots.length>=2)throw Error('Более двух декодеров');const v=videoElement();v.muted=true;slot={v,clipId:null,mediaId:null,gain:null};slots.push(slot);connect(slot)}
-   used.add(slot);slot.clipId=layer.id;return slot;
+   used.add(slot);if(slot.clipId!==layer.id){cancelWarm(slot);slot.warmFailedId=null;slot.clipId=layer.id}return slot;
   }
   async function ready(slot,layer,record,signal,play){
-   const v=slot.v;
+   check(signal);const v=slot.v;
    if(slot.mediaId!==layer.mediaId){mute(slot);slot.mediaId=layer.mediaId;v.src=record.url;v.load()}
    await waitFor(v,['loadedmetadata','loadeddata','canplay','seeked'],()=>v.readyState>=2&&v.videoWidth>0,signal);
+   check(signal);
    const t=Math.min(layer.mediaTimeMs/1000,Math.max(0,v.duration-0.001));
    if(!play||Math.abs(v.currentTime-t)>0.14||v.ended){
     if(Math.abs(v.currentTime-t)>0.005||v.seeking){mute(slot);v.currentTime=t;await waitFor(v,['seeked','loadeddata','canplay','timeupdate'],()=>!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-t)<0.12,signal)}
    }
    check(signal);return v;
+  }
+  function awaitAbort(promise,signal){
+   check(signal);if(!signal)return promise;
+   return new Promise((resolve,reject)=>{
+    const cancel=()=>reject(abortError());signal.addEventListener('abort',cancel,{once:true});
+    promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',cancel));
+   });
+  }
+  function warmSlot(slot,item){
+   if(slot.warm)return slot.warm.promise;
+   const clip=item.clip,record=media.get(clip.mediaId);if(!record)return Promise.reject(Error('Исходник отсутствует: '+clip.mediaId));
+   const controller=new AbortController(),job={controller,promise:null};
+   slot.warm=job;
+   job.promise=ready(slot,{id:clip.id,mediaId:clip.mediaId,mediaTimeMs:clip.inMs},record,controller.signal,false)
+    .catch(e=>{if(slot.warm===job&&e?.name!=='AbortError')slot.warmFailedId=clip.id;throw e})
+    .finally(()=>{if(slot.warm===job)slot.warm=null});
+   return job.promise;
+  }
+  async function prime(layout,{signal}={}){
+   check(signal);
+   const first=layout.items.filter(i=>i.clip.kind==='video').slice(0,2),used=new Set();
+   for(const s of slots)s.reserved=first.some(i=>i.clip.id===s.clipId);
+   const pairs=first.map(item=>({item,slot:assign(item.clip,used)}));
+   for(const s of slots)s.reserved=false;
+   try{await Promise.all(pairs.map(p=>awaitAbort(warmSlot(p.slot,p.item),signal)))}
+   catch(e){for(const p of pairs)cancelWarm(p.slot);throw e}
+  }
+  function warmUpcoming(layout,timeMs,used){
+   // Never evict an active decoder. If both are active there is no free slot;
+   // a later frame will retry as soon as the earlier clip exits the overlap.
+   const item=layout.items.find(i=>i.clip.kind==='video'&&i.startMs>timeMs&&i.startMs-timeMs<=LOOKAHEAD_MS);
+   if(!item)return;
+   const existing=slots.find(s=>s.clipId===item.clip.id);
+   if(existing&&(existing.warm||existing.mediaId===item.clip.mediaId||existing.warmFailedId===item.clip.id))return;
+   if(slots.length>=2&&slots.every(s=>used.has(s)))return;
+   const slot=assign(item.clip,new Set(used));
+   void warmSlot(slot,item).catch(()=>{/* active decode reports actual failure */});
   }
   async function renderFrame(layout,timeMs,{signal,playing:play=false}={}){
    check(signal);if(disposed)throw Error('Рендер закрыт');const token=++activeToken;
@@ -91,7 +141,7 @@
     const slot=assign(layer,used);prepared.push({layer,record,slot});
    }
    for(const s of slots){s.reserved=false;if(!used.has(s))mute(s)}
-   await Promise.all(prepared.filter(p=>p.slot).map(async p=>{p.source=await ready(p.slot,p.layer,p.record,signal,play)}));
+   await Promise.all(prepared.filter(p=>p.slot).map(async p=>{if(p.slot.warm){try{await awaitAbort(p.slot.warm.promise,signal)}catch(e){check(signal)}}p.source=await ready(p.slot,p.layer,p.record,signal,play)}));
    check(signal);if(token!==activeToken)throw abortError();
    if(play&&playing){
     await Promise.all(prepared.filter(p=>p.slot).map(async p=>{
@@ -102,9 +152,10 @@
    check(signal);if(token!==activeToken)throw abortError();
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
    for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);drawCover(ctx,p.source,w,h)}finally{ctx.restore()}}
+   if(play&&playing)warmUpcoming(layout,timeMs,used);
   }
-  function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;ac?.close().catch(()=>{});canvas=null;ctx=null}
-  return Object.freeze({attach,renderFrame,startPlayback,stopPlayback,getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
+  function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;if(silence){try{silence.stop()}catch{}silence.disconnect()}silenceGain?.disconnect();ac?.close().catch(()=>{});canvas=null;ctx=null}
+  return Object.freeze({attach,renderFrame,prime,startPlayback,stopPlayback,getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
  }
  return Object.freeze({createMediaStore,createRenderer,abortError});
 });
