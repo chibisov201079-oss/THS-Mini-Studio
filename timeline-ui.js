@@ -753,6 +753,10 @@
         uiState.mode = tab.dataset.tab;
         if (uiState.mode === 'script') bridge.pause();
         container.querySelectorAll('[data-tab]').forEach(t => t.classList.toggle('active', t === tab));
+        if (typeof options.onModeChange === 'function') {
+          options.onModeChange(uiState.mode);
+          return;
+        }
         q('[data-view="montage"]').hidden = uiState.mode !== 'montage';
         q('[data-view="script"]').hidden = uiState.mode !== 'script';
         return;
@@ -878,6 +882,14 @@
       setAspect: (aspect) => {
         uiState.aspect = aspect;
         q('[data-el="aspect"]').value = aspect;
+      },
+      setMode: (mode) => {
+        uiState.mode = mode === 'script' ? 'script' : 'montage';
+        container.querySelectorAll('[data-tab]').forEach(t => t.classList.toggle('active', t.dataset.tab === uiState.mode));
+        if (typeof options.onModeChange !== 'function') {
+          q('[data-view="montage"]').hidden = uiState.mode !== 'montage';
+          q('[data-view="script"]').hidden = uiState.mode !== 'script';
+        }
       },
       destroy() {
         unsubscribe?.();
