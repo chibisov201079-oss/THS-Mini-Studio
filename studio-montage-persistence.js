@@ -2,21 +2,21 @@
  * v0.5 scenario stays in its existing database and archive format. No uploads. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ThsMontagePersistence=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
- const FORMAT='THS-MONTAGE',VERSION=1,MAX_ZIP=64*1024*1024,MAX_JSON=2*1024*1024,ASPECTS=['9:16','4:5','1:1','16:9'];
+ const FORMAT='THS-MONTAGE',VERSION=2,MAX_ZIP=64*1024*1024,MAX_JSON=2*1024*1024,ASPECTS=['9:16','4:5','1:1','16:9'];
  const CRC_TABLE=Uint32Array.from({length:256},(_,i)=>{let n=i;for(let j=0;j<8;j++)n=(n&1)?(0xedb88320^(n>>>1)):(n>>>1);return n>>>0});
  function crc32(data){let n=0xffffffff;for(const x of data)n=CRC_TABLE[(n^x)&255]^(n>>>8);return ((n^0xffffffff)>>>0).toString(16).padStart(8,'0')}
  const fail=m=>{throw Error(m)};
  function validate(snapshot,V){
-  if(snapshot?.format!==FORMAT||snapshot.version!==VERSION||!ASPECTS.includes(snapshot.aspect)||!Array.isArray(snapshot.media)||snapshot.media.length>100)fail('Несовместимая версия проекта монтажа');
+  if(snapshot?.format!==FORMAT||![1,VERSION].includes(snapshot.version)||!ASPECTS.includes(snapshot.aspect)||!Array.isArray(snapshot.media)||snapshot.media.length>116)fail('Несовместимая версия проекта монтажа');
   const timeline=V.normalize(snapshot.timeline),media=new Map();
   for(const raw of snapshot.media){
    const x=raw&&raw.file instanceof Blob&&typeof raw.file.name!=='string'&&typeof raw.name==='string'?{...raw,file:new File([raw.file],raw.name,{type:raw.type||raw.file.type,lastModified:raw.lastModified||0})}:raw;
-   if(!x||typeof x.mediaId!=='string'||!x.mediaId||media.has(x.mediaId)||!['video','image'].includes(x.kind)||!(x.file instanceof Blob)||x.file.size<=0||typeof x.file.name!=='string'||x.file.name.length>512||
-      !Number.isSafeInteger(x.width)||x.width<=0||!Number.isSafeInteger(x.height)||x.height<=0||
-      (x.kind==='image'?x.durationMs!==null:!Number.isSafeInteger(x.durationMs)||x.durationMs<100))fail('Неверный исходник проекта');
+   if(!x||typeof x.mediaId!=='string'||!x.mediaId||media.has(x.mediaId)||!['video','image','audio'].includes(x.kind)||!(x.file instanceof Blob)||x.file.size<=0||typeof x.file.name!=='string'||x.file.name.length>512||
+      (x.kind==='audio'?x.width!==0||x.height!==0:!Number.isSafeInteger(x.width)||x.width<=0||!Number.isSafeInteger(x.height)||x.height<=0)||
+      (x.kind==='image'?x.durationMs!==null:!Number.isSafeInteger(x.durationMs)||x.durationMs<100||(x.kind==='audio'&&x.durationMs>300000)))fail('Неверный исходник проекта');
    media.set(x.mediaId,{...x,name:x.file.name,type:x.file.type,lastModified:x.file.lastModified});
   }
-  const used=new Set();for(const c of timeline.clips){const m=media.get(c.mediaId);if(!m||m.kind!==c.kind||m.durationMs!==c.sourceDurationMs)fail('Не хватает исходника клипа');used.add(c.mediaId)}
+  const used=new Set();for(const c of [...timeline.clips,...(timeline.audioClips||[]).map(a=>({...a,kind:'audio'}))]){const m=media.get(c.mediaId);if(!m||m.kind!==c.kind||m.durationMs!==c.sourceDurationMs)fail('Не хватает исходника клипа');used.add(c.mediaId)}
   if(used.size!==media.size)fail('Архив содержит лишние исходники');
   const duration=V.layout(timeline).durationMs;
   return {format:FORMAT,version:VERSION,timeline,selectedClipId:timeline.clips.some(c=>c.id===snapshot.selectedClipId)?snapshot.selectedClipId:null,
@@ -39,13 +39,13 @@
   const seen=new Set();let total=0;
   const files=Z.unzipSync(new Uint8Array(await file.arrayBuffer()),{filter:entry=>{
    const {name,size,originalSize,compression}=entry;total+=size;
-   if(compression!==0||size!==originalSize||total>MAX_ZIP||seen.size>=101||seen.has(name)||
+   if(compression!==0||size!==originalSize||total>MAX_ZIP||seen.size>=117||seen.has(name)||
       !/^(montage\.json|media\/\d{1,3})$/.test(name)||(name==='montage.json'&&size>MAX_JSON))fail('Откройте исходный ZIP монтажа без переупаковки');
    seen.add(name);return true;
   }});
   if(!files['montage.json'])fail('В ZIP нет проекта монтажа v0.6');
   const parsed=JSON.parse(Z.strFromU8(files['montage.json']));
-  if(parsed.format!==FORMAT||parsed.version!==VERSION||!Array.isArray(parsed.media)||parsed.media.length>100||seen.size!==parsed.media.length+1)fail('Неверный состав проекта');
+  if(parsed.format!==FORMAT||![1,VERSION].includes(parsed.version)||!Array.isArray(parsed.media)||parsed.media.length>116||seen.size!==parsed.media.length+1)fail('Неверный состав проекта');
   const entries=parsed.media.map((m,i)=>{
    const path='media/'+i,bytes=files[path];
    if(m.path!==path||!bytes||typeof m.name!=='string'||m.name.length>512||typeof m.type!=='string'||m.type.length>128||m.size!==bytes.length||m.crc32!==crc32(bytes)||!/^[^\\/\u0000]+$/.test(m.name))fail('Повреждённый или неверный исходник ZIP');
@@ -81,8 +81,8 @@
   const listeners=new Set();
   const getStatus=()=>Object.freeze({state,savedAt,message,dirty});
   function notify(next,msg=''){state=next;message=msg;for(const f of [...listeners])try{f(getStatus())}catch(e){console.error(e)}}
-  const take=()=>validate({format:FORMAT,...bridge.snapshotProject(),aspect:getAspect()},V);
-  async function apply(snapshot){restoring=true;try{const s=validate(snapshot,V);const metadata=await bridge.restoreProject(s);onRestored({metadata,aspect:s.aspect});seen=bridge.getState().timelineRevision}finally{restoring=false}}
+  const take=()=>validate({format:FORMAT,...bridge.snapshotProject(),version:VERSION,aspect:getAspect()},V);
+  async function apply(snapshot){restoring=true;try{const s=validate(snapshot,V);const metadata=await bridge.restoreProject({...s,version:1});onRestored({metadata,aspect:s.aspect});seen=bridge.getState().timelineRevision}finally{restoring=false}}
   const ready=(async()=>{
    try{storage=await adapter();const record=await storage.read();if(record){serial=record.serial;savedAt=record.savedAt;await apply(record.snapshot)}loaded=true;notify('saved');return true}
    catch(e){failed=true;loaded=true;notify('error',e?.message||'Автосохранение недоступно');return false}
@@ -104,12 +104,12 @@
   async function exportZip(){await ready;return pack(take(),V,Z)}
   async function importZip(file,{confirmReplace=false}={}){
    await ready;
-   if(bridge.getState().timeline.clips.length&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
+   if((bridge.getState().timeline.clips.length||(bridge.getState().timeline.audioClips||[]).length)&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
    const baseline=bridge.getState().timelineRevision,aspect=getAspect();
    const snapshot=await unpack(file,V,Z);if(running)await running;
    if(bridge.getState().timelineRevision!==baseline||getAspect()!==aspect)fail('Монтаж изменился за время чтения ZIP. Повторите импорт.');
    // If edits happened while ZIP was decoded, require a fresh explicit decision.
-   if(bridge.getState().timeline.clips.length&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
+   if((bridge.getState().timeline.clips.length||(bridge.getState().timeline.audioClips||[]).length)&&!confirmReplace)fail('Подтвердите замену текущего монтажа');
    await apply(snapshot);schedule();return {status:getStatus()};
   }
   function dispose(){if(disposed)return;clearTimeout(timer);unsubscribe();disposed=true;listeners.clear();if(running)running.finally(()=>storage?.close?.());else storage?.close?.()}
