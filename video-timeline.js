@@ -8,13 +8,16 @@
 })(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
  const TYPES=Object.freeze(['cut','dissolve','dip-black','slide-left']);
- const LIMITS=Object.freeze({MIN_CLIP_MS:100,MAX_CLIPS:100,MAX_TRANSITION_MS:2000,DEFAULT_TRANSITION_MS:400,MAX_IMAGE_CLIP_MS:600000,MAX_AUDIO_CLIPS:16,MAX_AUDIO_SOURCE_MS:300000,MAX_TITLES:30,MAX_TITLE_CHARS:240});
+ const LIMITS=Object.freeze({MIN_CLIP_MS:100,MAX_CLIPS:100,MAX_TRANSITION_MS:2000,DEFAULT_TRANSITION_MS:400,MAX_IMAGE_CLIP_MS:600000,MAX_AUDIO_CLIPS:16,MAX_AUDIO_SOURCE_MS:300000,MAX_TITLES:30,MAX_TITLE_CHARS:240,MAX_OVERLAYS:12});
  const {MIN_CLIP_MS:MIN,MAX_CLIPS,MAX_TRANSITION_MS:MAX_TRANSITION,DEFAULT_TRANSITION_MS,MAX_IMAGE_CLIP_MS}=LIMITS;
  const assert=(condition,message)=>{if(!condition)throw Error(message)};
  const integer=(x)=>Number.isSafeInteger(x);
  const VISUAL_MOTIONS=Object.freeze(['none','zoom-in','zoom-out','pan-left','pan-right','pan-up','pan-down']);
  const VISUAL_FITS=Object.freeze(['cover','contain']);
- function normalizeVisual(v){if(v==null)return null;const fit=v.fit??'cover',motion=v.motion??'none';assert(VISUAL_FITS.includes(fit)&&VISUAL_MOTIONS.includes(motion),'Неверный эффект кадра');return {fit,motion}}
+ const SPEEDS=Object.freeze([.5,.75,1,1.25,1.5,2]);
+ const FILTERS=Object.freeze(['none','warm','cool','mono','vivid']);
+ const OVERLAY_ANCHORS=Object.freeze(['top-left','top-right','bottom-left','bottom-right','center']);
+ function normalizeVisual(v){if(v==null)return null;const fit=v.fit??'cover',motion=v.motion??'none';assert(VISUAL_FITS.includes(fit)&&VISUAL_MOTIONS.includes(motion),'Неверный эффект кадра');const filter=v.filter??'none';assert(FILTERS.includes(filter),'Неверный цветовой эффект');return {fit,motion,...(filter==='none'?{}:{filter})}}
  function normalizeTitle(c){
   assert(c&&typeof c.id==='string'&&c.id.length>0&&typeof c.text==='string'&&c.text.trim()&&c.text.length<=LIMITS.MAX_TITLE_CHARS,'Введите текст титра (до 240 символов)');
   assert(integer(c.startMs)&&integer(c.endMs)&&c.startMs>=0&&c.endMs-c.startMs>=MIN&&c.endMs<=86400000,'Неверное время титра');
@@ -36,8 +39,9 @@
   assert(TYPES.includes(t.type)&&integer(t.durationMs)&&t.durationMs>=0&&t.durationMs<=MAX_TRANSITION,'Некорректный переход');
   const volume=c.volume??(kind==='image'?0:1);
   assert(typeof volume==='number'&&Number.isFinite(volume)&&volume>=0&&volume<=1,'Некорректная громкость');
-  const visual=normalizeVisual(c.visual);
-  return {id:c.id,mediaId:c.mediaId,kind,sourceDurationMs,inMs,outMs,transition:{type:t.type,durationMs:t.type==='cut'?0:t.durationMs},volume:kind==='image'?0:volume,muted:kind==='image'||c.muted===true,...(visual?{visual}:{})};
+  const visual=normalizeVisual(c.visual),speed=kind==='image'?1:(c.speed??1);
+  assert(SPEEDS.includes(speed)&&Math.round((outMs-inMs)/speed)>=MIN,'Слишком короткий клип или неподдерживаемая скорость');
+  return {id:c.id,mediaId:c.mediaId,kind,sourceDurationMs,inMs,outMs,transition:{type:t.type,durationMs:t.type==='cut'?0:t.durationMs},volume:kind==='image'?0:volume,muted:kind==='image'||c.muted===true,...(visual?{visual}:{}),...(speed!==1?{speed}:{})};
  }
  function normalizeAudioClip(c){
   assert(c&&typeof c.id==='string'&&c.id.length>0&&typeof c.mediaId==='string'&&c.mediaId.length>0,'Неверная аудиодорожка');
@@ -46,7 +50,18 @@
   assert(integer(sourceDurationMs)&&sourceDurationMs>=MIN&&sourceDurationMs<=LIMITS.MAX_AUDIO_SOURCE_MS&&integer(inMs)&&integer(outMs)&&inMs>=0&&outMs<=sourceDurationMs&&outMs-inMs>=MIN,'Неверная обрезка аудио');
   assert(typeof volume==='number'&&Number.isFinite(volume)&&volume>=0&&volume<=1,'Неверная громкость аудио');
   const role=c.role??'audio';assert(['voice','audio'].includes(role),'Неверный тип аудио');
-  return {id:c.id,mediaId:c.mediaId,sourceDurationMs,startMs,inMs,outMs,volume,muted:c.muted===true,role};
+  const fadeInMs=c.fadeInMs??0,fadeOutMs=c.fadeOutMs??0,maxFade=Math.floor((outMs-inMs)/2);
+  assert(integer(fadeInMs)&&integer(fadeOutMs)&&fadeInMs>=0&&fadeOutMs>=0&&fadeInMs<=maxFade&&fadeOutMs<=maxFade,'Плавность звука не может превышать половину дорожки');
+  return {id:c.id,mediaId:c.mediaId,sourceDurationMs,startMs,inMs,outMs,volume,muted:c.muted===true,role,...(fadeInMs?{fadeInMs}:{}),...(fadeOutMs?{fadeOutMs}:{})};
+ }
+ function normalizeOverlay(c){
+  assert(c&&typeof c.id==='string'&&c.id&&typeof c.mediaId==='string'&&c.mediaId&&['image','video'].includes(c.kind),'Неверное наложение');
+  const {startMs,inMs,outMs}=c,sourceDurationMs=c.kind==='image'?null:c.sourceDurationMs;
+  assert(integer(startMs)&&startMs>=0&&startMs<=86400000&&integer(inMs)&&integer(outMs)&&inMs>=0&&outMs-inMs>=MIN,'Неверное время наложения');
+  if(c.kind==='video')assert(integer(sourceDurationMs)&&outMs<=sourceDurationMs,'Наложение выходит за длину видео');else assert(outMs-inMs<=MAX_IMAGE_CLIP_MS,'Слишком длинное наложение');
+  const scale=c.scale??.32,opacity=c.opacity??1,anchor=c.anchor??'top-right',role=c.role??'pip';
+  assert(Number.isFinite(scale)&&scale>=.1&&scale<=.9&&Number.isFinite(opacity)&&opacity>=0&&opacity<=1&&OVERLAY_ANCHORS.includes(anchor)&&['pip','logo'].includes(role),'Неверный размер или позиция наложения');
+  return {id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs,startMs,inMs,outMs,scale,opacity,anchor,role};
  }
  function normalize(raw){
   assert(raw?.version===1&&Array.isArray(raw.clips)&&raw.clips.length<=MAX_CLIPS,'Некорректный видеотаймлайн');
@@ -56,10 +71,12 @@
   const audio=audioClips.map(normalizeAudioClip);for(const c of audio){assert(!ids.has(c.id),'Повтор ID клипа');ids.add(c.id)}
   const rawTitles=raw.titleClips??[];assert(Array.isArray(rawTitles)&&rawTitles.length<=LIMITS.MAX_TITLES,'Слишком много титров');
   const titles=rawTitles.map(normalizeTitle);for(let i=0;i<titles.length;i++){const c=titles[i];assert(!ids.has(c.id),'Повтор ID клипа');ids.add(c.id);assert(!titles.slice(0,i).some(t=>t.position===c.position&&t.startMs<c.endMs&&c.startMs<t.endMs),'Два титра пересекаются в одной позиции')}
-  return {version:1,clips,...(audio.length?{audioClips:audio}:{}),...(titles.length?{titleClips:titles}:{})};
+  const input=raw.overlayClips??[];assert(Array.isArray(input)&&input.length<=LIMITS.MAX_OVERLAYS,'Слишком много наложений');const overlays=input.map(normalizeOverlay);
+  for(let i=0;i<overlays.length;i++){const c=overlays[i];assert(!ids.has(c.id),'Повтор ID клипа');ids.add(c.id);if(c.kind==='video')assert(!overlays.slice(0,i).some(x=>x.kind==='video'&&x.startMs<c.startMs+c.outMs-c.inMs&&c.startMs<x.startMs+x.outMs-x.inMs),'Одновременно допускается одно PIP-видео')}
+  return {version:1,clips,...(audio.length?{audioClips:audio}:{}),...(titles.length?{titleClips:titles}:{}),...(overlays.length?{overlayClips:overlays}:{})};
  }
  const empty=()=>({version:1,clips:[]});
- const length=c=>c.outMs-c.inMs;
+ const length=c=>Math.round((c.outMs-c.inMs)/(c.speed||1));
  function indexOf(t,id){const i=t.clips.findIndex(c=>c.id===id);assert(i>=0,'Клип не найден');return i;}
  function insert(raw,c,index){
   const t=normalize(raw);index=index??t.clips.length;
@@ -81,6 +98,16 @@
  function audio(raw,id,volume,muted){
   const t=normalize(raw),i=indexOf(t,id);t.clips[i]=normalizeClip({...t.clips[i],volume,muted});return t;
  }
+ function setSpeed(raw,id,speed){const t=normalize(raw),i=indexOf(t,id);assert(t.clips[i].kind==='video','Скорость применяется к видео');t.clips[i]=normalizeClip({...t.clips[i],speed});return t}
+ function insertOverlay(raw,clip){const t=normalize(raw);return normalize({...t,overlayClips:[...(t.overlayClips||[]),clip]})}
+ function updateOverlay(raw,id,patch){const t=normalize(raw),items=t.overlayClips||[],i=items.findIndex(c=>c.id===id);assert(i>=0,'Наложение не найдено');const c=items[i];items[i]=normalizeOverlay({...c,...patch,id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs:c.sourceDurationMs,role:c.role});return normalize({...t,overlayClips:items})}
+ function removeOverlay(raw,id){const t=normalize(raw),items=t.overlayClips||[],i=items.findIndex(c=>c.id===id);assert(i>=0,'Наложение не найдено');items.splice(i,1);return normalize({...t,overlayClips:items})}
+ function overlaySamples(L,timeMs){if(timeMs>=L.durationMs)return [];return (L.overlayClips||[]).filter(c=>timeMs>=c.startMs&&timeMs<c.startMs+c.outMs-c.inMs).map(c=>({...c,mediaTimeMs:c.kind==='image'?0:c.inMs+timeMs-c.startMs})).sort((a,b)=>Number(a.role==='logo')-Number(b.role==='logo'))}
+ function overlayRect(sw,sh,w,h,c){const maxW=w*c.scale,maxH=h*c.scale,k=Math.min(maxW/sw,maxH/sh),width=sw*k,height=sh*k,margin=Math.min(w,h)*.04;
+  const x=c.anchor==='center'?(w-width)/2:c.anchor.endsWith('left')?margin:w-width-margin,y=c.anchor==='center'?(h-height)/2:c.anchor.startsWith('top')?margin:h-height-margin;
+  return {x,y,width,height};
+ }
+ function insertTitles(raw,titles){const t=normalize(raw);return normalize({...t,titleClips:[...(t.titleClips||[]),...titles]})}
  function setVisual(raw,id,visual){const t=normalize(raw),i=indexOf(t,id);t.clips[i]=normalizeClip({...t.clips[i],visual});return t}
  function insertTitle(raw,title){const t=normalize(raw);return normalize({...t,titleClips:[...(t.titleClips||[]),title]})}
  function updateTitle(raw,id,patch){const t=normalize(raw),titles=t.titleClips||[],i=titles.findIndex(c=>c.id===id);assert(i>=0,'Титр не найден');titles[i]=normalizeTitle({...titles[i],...patch,id});return normalize({...t,titleClips:titles})}
@@ -124,7 +151,12 @@
   assert(integer(timeMs)&&timeMs>=0,'Неверное время аудио');return (cachedLayout.audioClips||[]).flatMap(c=>{
    const end=Math.min(cachedLayout.durationMs,c.startMs+c.outMs-c.inMs),start=Math.max(timeMs,c.startMs);
    if(c.muted||c.volume===0||start>=end)return [];
-   return [{id:c.id,mediaId:c.mediaId,delayMs:start-timeMs,offsetMs:c.inMs+start-c.startMs,durationMs:end-start,volume:c.volume}];
+   const seg={id:c.id,mediaId:c.mediaId,delayMs:start-timeMs,offsetMs:c.inMs+start-c.startMs,durationMs:end-start,volume:c.volume};
+   if(c.fadeInMs||c.fadeOutMs){const len=c.outMs-c.inMs,inLen=c.fadeInMs||0,outLen=c.fadeOutMs||0,local=start-c.startMs,last=end-c.startMs;
+    const gain=x=>c.volume*Math.min(1,inLen?x/inLen:1,outLen?(len-x)/outLen:1);
+    const points=[local,...[inLen,len-outLen].filter(x=>x>local&&x<last),last].sort((a,b)=>a-b);
+    seg.gainPoints=[...new Set(points)].map(x=>({delayMs:x-local,value:gain(x)}))
+   }return [seg];
   });
  }
  function layout(raw){
@@ -140,7 +172,7 @@
    items.push(Object.freeze({clip:c,startMs,endMs,transitionDurationMs:effectiveDurationMs}));
   }
   const audio=(t.audioClips||[]).map(c=>Object.freeze(c));
-  const titles=(t.titleClips||[]).map(c=>Object.freeze(c));return Object.freeze({durationMs:endMs,items:Object.freeze(items),...(audio.length?{audioClips:Object.freeze(audio)}:{}),...(titles.length?{titleClips:Object.freeze(titles)}:{})});
+  const titles=(t.titleClips||[]).map(c=>Object.freeze(c)),overlays=(t.overlayClips||[]).map(c=>Object.freeze(c));return Object.freeze({durationMs:endMs,items:Object.freeze(items),...(audio.length?{audioClips:Object.freeze(audio)}:{}),...(titles.length?{titleClips:Object.freeze(titles)}:{}),...(overlays.length?{overlayClips:Object.freeze(overlays)}:{})});
  }
  function sampleAt(raw,timeMs){return sampleLayoutAt(layout(raw),timeMs);}
  function sampleLayoutAt(cachedLayout,timeMs){
@@ -154,7 +186,7 @@
   const i=lo-1,cur=items[i],prev=items[i-1];
   assert(cur&&timeMs<cur.endMs,'Кэш таймлайна повреждён');
   const active=prev&&timeMs<prev.endMs?[prev,cur]:[cur];
-  const sample=x=>{const sourceMs=x.clip.inMs+timeMs-x.startMs;return {id:x.clip.id,mediaId:x.clip.mediaId,kind:x.clip.kind,sourceMs,mediaTimeMs:x.clip.kind==='image'?0:sourceMs,opacity:1,translateX:0,gain:x.clip.muted?0:x.clip.volume,...(x.clip.visual?{visual:x.clip.visual,visualProgress:Math.max(0,Math.min(1,(timeMs-x.startMs)/Math.max(1,x.endMs-x.startMs-1)))}:{})};};
+  const sample=x=>{const sourceMs=Math.min(x.clip.outMs-1,x.clip.inMs+Math.floor((timeMs-x.startMs)*(x.clip.speed||1)));return {id:x.clip.id,mediaId:x.clip.mediaId,kind:x.clip.kind,sourceMs,mediaTimeMs:x.clip.kind==='image'?0:sourceMs,opacity:1,translateX:0,gain:x.clip.muted?0:x.clip.volume,...(x.clip.speed?{playbackRate:x.clip.speed}:{}),...(x.clip.visual?{visual:x.clip.visual,visualProgress:Math.max(0,Math.min(1,(timeMs-x.startMs)/Math.max(1,x.endMs-x.startMs-1)))}:{})};};
   const layers=active.map(sample);
   if(layers.length===1)return {kind:'single',layers,durationMs};
   assert(layers.length===2,'Ошибка пересечения клипов');
@@ -168,5 +200,5 @@
   else if(type==='slide-left'){a.translateX=-p;b.translateX=1-p;}
   return {kind:type,progress:p,layers,durationMs};
  }
- return Object.freeze({TYPES,LIMITS,VISUAL_MOTIONS,VISUAL_FITS,empty,normalize,insert,remove,move,trim,split,transition,audio,insertAudio,updateAudio,removeAudio,audioSegments,setVisual,insertTitle,updateTitle,removeTitle,titleSamples,visualRect,layout,sampleAt,sampleLayoutAt});
+ return Object.freeze({TYPES,LIMITS,VISUAL_MOTIONS,VISUAL_FITS,SPEEDS,FILTERS,OVERLAY_ANCHORS,empty,normalize,insert,remove,move,trim,split,transition,audio,insertAudio,updateAudio,removeAudio,audioSegments,setVisual,setSpeed,insertOverlay,updateOverlay,removeOverlay,overlaySamples,overlayRect,insertTitle,insertTitles,updateTitle,removeTitle,titleSamples,visualRect,layout,sampleAt,sampleLayoutAt});
 });
