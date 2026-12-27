@@ -594,16 +594,16 @@
     function openExportSheet() {
       const st = bridge.getState();
       const caps = bridge.exportCapabilities();
-      let resolution = '1080p';
+      let resolution = '720p';
       let fps = 30;
       const formatLabel = caps.mp4Supported
-        ? 'MP4 (H.264 + AAC)'
+        ? (caps.preferredMime === 'video/mp4' ? 'MP4 (кодек выбирает браузер)' : 'MP4 (H.264 + AAC)')
         : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
 
       openSheet('Экспорт видео (v0.6)', `
         <div class="ths-v06-pill-grid" data-el="exp-res">
-          <button type="button" class="ths-v06-choice" data-res="720p">720p (быстрее)</button>
-          <button type="button" class="ths-v06-choice active" data-res="1080p">1080p (Full HD)</button>
+          <button type="button" class="ths-v06-choice active" data-res="720p">720p (быстрее)</button>
+          <button type="button" class="ths-v06-choice" data-res="1080p">1080p (Full HD)</button>
         </div>
         <div class="ths-v06-info">
           <div>Формат: <strong>${uiState.aspect}</strong> · Длина: <strong>${fmtTime(st.layout.durationMs)}</strong></div>
