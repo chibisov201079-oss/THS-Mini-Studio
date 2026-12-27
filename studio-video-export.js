@@ -3,7 +3,7 @@
  * Real-time recording is intentionally a first implementation, not frame-exact offline export. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ThsVideoExport=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
- const mp4=['video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1.64002a,mp4a.40.2','video/mp4;codecs=avc1.42002a,mp4a.40.2'];
+ const mp4=['video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1.64002a,mp4a.40.2','video/mp4;codecs=avc1.42002a,mp4a.40.2','video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4'];
  const webm=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus'];
  const abortError=()=>Object.assign(new Error('Экспорт отменён'),{name:'AbortError'});
  const sizes=Object.freeze({'9:16':[9,16],'4:5':[4,5],'1:1':[1,1],'16:9':[16,9]});
@@ -40,7 +40,7 @@
    const hidden=()=>{if(document.hidden)local.abort()};document.addEventListener('visibilitychange',hidden);
    let recorder,stream,videoStream,recording,recordedMime,parts=[],recError=null;
    try{
-    onProgress(0,'Подготовка медиа');await renderer.startPlayback();await renderer.renderFrame(layout,0,{signal:local.signal,playing:false});
+    onProgress(0,'Прогрев первых клипов');await renderer.startPlayback();await renderer.prime(layout,{signal:local.signal});await renderer.renderFrame(layout,0,{signal:local.signal,playing:false});
     if(local.signal.aborted)throw abortError();
     videoStream=canvas.captureStream(fps);
     const audio=renderer.getAudioStream();if(!videoStream.getVideoTracks().length||!audio?.getAudioTracks().length)throw Error('Не удалось собрать видео и звук');
