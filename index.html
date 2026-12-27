@@ -7,14 +7,20 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="THS Studio">
-  <title>THS Mini Studio v0.5</title>
+  <title>THS Mini Studio v0.6</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
   <link rel="stylesheet" href="styles.css?v=0.5">
+  <link rel="stylesheet" href="timeline-ui.css?v=0.6">
+  <style>.montage-v06-root{height:100dvh;min-height:0;width:100%}.montage-v06-root[hidden]{display:none!important}</style>
 </head>
 <body data-mobile-tab="scenes" data-brand="ths">
-  <div id="app" class="studio-shell">
+  <!-- РЕЖИМ «МОНТАЖ» v0.6 (ОТКРЫВАЕТСЯ ПЕРВЫМ) -->
+  <section id="montage-v06-root" class="montage-v06-root" aria-label="Видеомонтаж THS Mini Studio v0.6"></section>
+
+  <!-- РЕЖИМ «СЦЕНАРИЙ» v0.5 (СОХРАНЁН БЕЗ РЕГРЕССИЙ) -->
+  <div id="app" class="studio-shell" hidden>
     <!-- БАННЕР ОБНОВЛЕНИЯ SERVICE WORKER -->
     <div id="sw-update-banner" class="update-banner glass-surface" hidden role="status">
       <span>Доступна новая версия THS Mini Studio. Ваши проекты сохранятся.</span>
@@ -35,6 +41,7 @@
             <input id="project-name" class="project-name-input" type="text" value="Новый проект THS" aria-label="Название проекта">
           </div>
         </div>
+        <button id="btn-open-montage-v06" class="btn btn-gold btn-sm" type="button" title="Переключиться в режим видеомонтажа v0.6">🎬 Монтаж</button>
         <span id="save-indicator" class="status-pill" title="Статус сохранения">Черновик</span>
         <span id="offline-pill" class="status-pill is-offline" hidden title="Нет подключения к сети">Офлайн</span>
       </div>
@@ -749,5 +756,11 @@
   <script src="mov.js?v=0.5"></script>
   <script src="export.js?v=0.5"></script>
   <script src="ui.js?v=0.5"></script>
+  <script src="video-timeline.js?v=0.6"></script>
+  <script src="studio-video-media.js?v=0.6"></script>
+  <script src="studio-video-export.js?v=0.6"></script>
+  <script src="studio-video-bridge.js?v=0.6"></script>
+  <script src="timeline-ui.js?v=0.6"></script>
+  <script src="studio-v06-shell.js?v=0.6"></script>
 </body>
 </html>
