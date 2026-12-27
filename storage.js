@@ -29,6 +29,80 @@ window.ThsStorage = async function (studio, warn) {
   }
   const input=document.getElementById('script-input');
   input.value=record?.script||'';
+  // Store independent snapshots alongside v1 drafts. No schema upgrade or shared file keys.
+  const title=name=>{
+    if(typeof name!=='string'||!name.trim())throw Error('Введите название');
+    return name.trim().slice(0,120);
+  };
+  function transact(mode,fn){
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('drafts',mode);
+      let result,reason;
+      tx.oncomplete=()=>resolve(result);
+      tx.onabort=()=>reject(reason||tx.error||Error('Ошибка библиотеки'));
+      function guard(callback){
+        return event=>{
+          try{callback(event.target.result)}
+          catch(err){reason=err;tx.abort()}
+        };
+      }
+      try{fn(tx.objectStore('drafts'),guard,value=>{result=value})}
+      catch(err){reason=err;tx.abort()}
+    });
+  }
+  function checkId(id){
+    if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('Неверный ID');
+  }
+  studio.projects={
+    list(){
+      return transact('readonly',(store,guard,done)=>{
+        store.getAll(IDBKeyRange.bound('summary:','summary:\uffff')).onsuccess=guard(rows=>done(rows.sort((a,b)=>b.updatedAt-a.updatedAt)));
+      });
+    },
+    async saveAsNew(name){
+      const {project,selectedId}=studio.getState(),id=crypto.randomUUID(),updatedAt=Date.now();
+      project.meta.name=title(name);
+      const script=input.value,files=studio.media.files();
+      const media=await Promise.all(files.map(async ({id,file})=>({id,name:file.name,type:file.type,bytes:await file.arrayBuffer()})));
+      const summary={id,name:project.meta.name,updatedAt,scenesCount:project.scenes.length,mediaCount:media.length,
+        bytes:files.reduce((n,m)=>n+m.file.size,0)+new Blob([JSON.stringify(project),script]).size};
+      return transact('readwrite',(store,guard,done)=>{
+        store.add(summary,'summary:'+id);
+        store.add({project,selectedId,script,media},'snapshot:'+id);
+        done(id);
+      });
+    },
+    async open(id){
+      checkId(id);
+      const revision=studio.getState().revision,script=input.value;
+      const pair=await transact('readonly',(store,guard,done)=>{
+        const meta=store.get('summary:'+id);
+        store.get('snapshot:'+id).onsuccess=guard(data=>done([meta.result,data]));
+      });
+      const [meta,data]=pair;
+      if(!meta||!data)throw Error('Проект не найден');
+      if(failed||revision!==studio.getState().revision||script!==input.value)throw Error('Черновик изменился или недоступен');
+      data.project.meta.name=meta.name;
+      const media=data.media.map(m=>({id:m.id,file:new File([m.bytes],m.name,{type:m.type})}));
+      studio.applyImport(data.project,{media,confirmLockedOverwrite:true});
+      input.value=data.script;schedule();
+    },
+    rename(id,name){
+      checkId(id);name=title(name);
+      return transact('readwrite',(store,guard)=>{
+        store.get('summary:'+id).onsuccess=guard(meta=>{
+          if(!meta)throw Error('Проект не найден');
+          store.put({...meta,name,updatedAt:Date.now()},'summary:'+id);
+        });
+      });
+    },
+    remove(id){
+      checkId(id);
+      return transact('readwrite',store=>{
+        store.delete('summary:'+id);store.delete('snapshot:'+id);
+      });
+    }
+  };
   function schedule(){
     pending=true;
     clearTimeout(timer);timer=setTimeout(flush,300);

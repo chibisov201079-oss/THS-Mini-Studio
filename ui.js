@@ -100,6 +100,8 @@
   function safeCall(fn, okMessage) {
     try {
       const result = fn();
+      if(result?.then)return result.then(value=>{if(okMessage)showToast(okMessage);return value})
+        .catch(err=>{if($('projects-dialog').open)alert(err.message);else showToast(err.message,true)});
       if (okMessage) showToast(okMessage);
       return result;
     } catch (err) {
@@ -374,14 +376,26 @@
             openBtn.type = 'button';
             openBtn.className = 'btn btn-glass btn-sm';
             openBtn.textContent = 'Открыть';
-            openBtn.onclick = () => safeCall(() => Studio.projects.open(item.id), 'Проект открыт');
+            openBtn.onclick=()=>{
+              if(!confirm('Заменить текущий черновик, включая закреплённые сцены? Сначала сохраните нужную копию.'))return;
+              stopPlayback();
+              safeCall(async()=>{await Studio.projects.open(item.id);uiState.time=0;renderPreview(Studio.getState());$('projects-dialog').close()},'Проект открыт');
+            };
+            const rename=openBtn.cloneNode(false);rename.textContent='Переименовать';
+            rename.onclick=()=>{
+              const name=prompt('Название копии',item.name);
+              if(name)safeCall(async()=>{await Studio.projects.rename(item.id,name);await refreshStorageAndProjects()});
+            };
+            btns.append(rename);
             btns.append(openBtn);
             if (typeof Studio.projects.remove === 'function') {
               const delBtn = document.createElement('button');
               delBtn.type = 'button';
               delBtn.className = 'btn btn-danger btn-sm';
               delBtn.textContent = 'Удалить';
-              delBtn.onclick = () => safeCall(() => Studio.projects.remove(item.id), 'Проект удалён');
+              delBtn.onclick=()=>{
+                if(confirm('Удалить копию «'+item.name+'»?'))safeCall(async()=>{await Studio.projects.remove(item.id);await refreshStorageAndProjects()});
+              };
               btns.append(delBtn);
             }
             row.append(st, btns);
@@ -418,48 +432,96 @@
     }
   }
 
+  let tracksRevision=-1,lastTracksId;
   function renderSubtitlesList(state) {
-    const { scenes } = state.project;
-    $('sub-count').textContent = `${scenes.length} реплик`;
-    const wrap = $('subtitles-list');
+    if(state.revision===tracksRevision&&state.project.meta.id===lastTracksId)return;
+    tracksRevision=state.revision;lastTracksId=state.project.meta.id;
+    const sub=Studio.subtitles,settings=sub.getSettings(),cues=sub.listCues();
+    $('sub-position').value=settings.position;
+    $('sub-size').value=settings.size;
+    $('sub-backdrop').checked=settings.backdrop;
+    $('sub-count').textContent='Реплик: '+cues.length;
+    const wrap=$('subtitles-list');
     wrap.replaceChildren();
-
-    if (!scenes.length) {
-      const empty = document.createElement('p');
-      empty.className = 'helper-text';
-      empty.textContent = 'Добавьте сцены, чтобы увидеть таймкоды реплик.';
-      wrap.append(empty);
-      return;
+    for(const c of cues){
+      const row=document.createElement('div');
+      row.className='sub-cue';
+      const jump=document.createElement('button');
+      jump.type='button';jump.className='btn btn-ghost btn-sm';
+      jump.textContent=formatTime(c.start)+' → '+formatTime(c.end);
+      jump.onclick=()=>{stopPlayback();uiState.time=c.start;renderPreview(Studio.getState())};
+      const edit=document.createElement('textarea');
+      edit.rows=2;edit.value=c.text;edit.maxLength=1000;edit.setAttribute('aria-label','Текст реплики');
+      edit.onchange=()=>safeCall(()=>sub.updateCue(c.id,{text:edit.value}));
+      row.append(jump,edit);wrap.append(row);
     }
-
-    let cursor = 0;
-    scenes.forEach((sc, idx) => {
-      const start = cursor;
-      const end = cursor + sc.seconds;
-      cursor = end;
-      const cue = document.createElement('div');
-      cue.className = 'sub-cue';
-      const time = document.createElement('span');
-      time.className = 'sub-cue-time';
-      time.textContent = `#${idx + 1} · ${formatTime(start)} → ${formatTime(end)}`;
-      const txt = document.createElement('span');
-      txt.className = 'sub-cue-text';
-      txt.textContent = sc.caption || sc.title || '(пустая сцена)';
-      cue.onclick = () => {
-        stopPlayback();
-        Studio.selectScene(sc.id);
-        uiState.time = start;
-        renderPreview(Studio.getState());
-      };
-      cue.append(time, txt);
-      wrap.append(cue);
-    });
+    if(!cues.length)wrap.textContent='Добавьте сцены и нажмите «Из сцен».';
+    if(!Studio.audio.isAvailable())return;
+    const mixer=Studio.audio.getMixer();
+    $('audio-ducking').checked=mixer.music.ducking;
+    for(const panel of document.querySelectorAll('.mixer-channel')){
+      const key=panel.dataset.channel,channel=mixer[key];
+      const set=patch=>safeCall(()=>Studio.audio.setChannel(key,patch));
+      const vol=panel.querySelector('[data-vol]'),label=panel.querySelector('[data-vol-label]');
+      vol.value=channel.volume;label.textContent=vol.value+'%';
+      vol.oninput=()=>label.textContent=vol.value+'%';
+      vol.onchange=()=>set({volume:Number(vol.value)});
+      for(const action of ['mute','solo']){
+        const button=panel.querySelector('[data-'+action+']');
+        if(!button)continue;
+        const prop=action==='mute'?'muted':'solo';
+        button.setAttribute('aria-pressed',String(channel[prop]));
+        button.onclick=()=>set({[prop]:!channel[prop]});
+      }
+      let area=panel.querySelector('.clips');
+      if(!area){
+        area=document.createElement('div');area.className='clips';panel.append(area);
+      }
+      const previous=area.querySelector('select')?.value;
+      const select=document.createElement('select');
+      select.setAttribute('aria-label','Аудиофайл');
+      for(const item of Studio.media.list().filter(m=>m.type==='audio'))select.add(new Option(item.name,item.id));
+      if(previous&&[...select.options].some(o=>o.value===previous))select.value=previous;
+      const add=document.createElement('button');add.type='button';add.className='btn btn-glass btn-sm';
+      add.textContent='Добавить у курсора';
+      add.onclick=()=>safeCall(()=>Studio.audio.attachClip(key,select.value,uiState.time),'Клип добавлен');
+      area.replaceChildren();
+      if(select.length)area.append(select,add);
+      else area.textContent='Загрузите звук в «Медиа»';
+      for(const clip of Studio.audio.listClips(key)){
+        const remove=document.createElement('button');remove.type='button';remove.className='btn btn-ghost btn-sm';
+        remove.textContent='✕ '+formatTime(clip.start)+' · '+clip.name;
+        remove.onclick=()=>safeCall(()=>Studio.audio.removeClip(key,clip.id));
+        area.append(remove);
+      }
+    }
   }
 
-  // =========================================================================
-  // ВОСПРОИЗВЕДЕНИЕ И ПОЛНОЭКРАННЫЙ HUD
-  // =========================================================================
+  function bindTracks(){
+    const sub=Studio.subtitles;
+    $('sub-position').onchange=e=>sub.setSettings({position:e.target.value});
+    $('sub-size').onchange=e=>sub.setSettings({size:e.target.value});
+    $('sub-backdrop').onchange=e=>sub.setSettings({backdrop:e.target.checked});
+    $('btn-sub-auto').onclick=()=>{
+      if(!sub.listCues().length||confirm('Заменить реплики текстом текущих сцен?'))safeCall(()=>sub.generateFromScenes());
+    };
+    $('btn-sub-clear').onclick=()=>sub.clear();
+    $('btn-sub-srt').onclick=()=>safeCall(()=>{
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob([sub.exportSrt()],{type:'application/x-subrip;charset=utf-8'}));
+      a.download='THS.srt';document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    });
+    $('audio-ducking').onchange=e=>Studio.audio.setChannel('music',{ducking:e.target.checked});
+    $('save-copy').onclick=()=>{
+      const name=prompt('Название копии',Studio.getState().project.meta.name);
+      if(name)safeCall(async()=>{await Studio.projects.saveAsNew(name);await refreshStorageAndProjects()},'Копия сохранена');
+    };
+  }
+
+  let playbackAudio;
   function stopPlayback() {
+    playbackAudio?.close().catch(()=>{});playbackAudio=null;
     if (uiState.frameId) {
       cancelAnimationFrame(uiState.frameId);
       uiState.frameId = 0;
@@ -469,7 +531,7 @@
     $('fs-play').textContent = '▶ Просмотр';
   }
 
-  function startPlayback() {
+  async function startPlayback() {
     const { project } = Studio.getState();
     const total = Studio.getDuration(project.scenes);
     if (!total) return;
@@ -478,6 +540,15 @@
     uiState.playing = true;
     $('btn-play').textContent = '⏸ Пауза';
     $('fs-play').textContent = '⏸ Пауза';
+    if(project.audio?.clips.length){
+      try{
+        const ctx=playbackAudio=new AudioContext();
+        await ctx.resume();
+        const buffer=await Studio.audio.mix(project);
+        if(playbackAudio!==ctx)return;
+        const source=ctx.createBufferSource();source.buffer=buffer;source.connect(ctx.destination);source.start(0,uiState.time);
+      }catch(err){stopPlayback();showToast(err.message,true);return}
+    }
     const begin = performance.now() - uiState.time * 1000;
 
     const tick = (now) => {
@@ -574,6 +645,16 @@
     $('stage-dim').style.background = `rgba(11, 16, 23, ${bgItem ? style.bgDim : 0.25})`;
 
     const content = $('stage-content');
+    const cue=project.subtitles?.cues.find(c=>c.start<=uiState.time&&uiState.time<c.end&&c.text);
+    const overlay=$('stage-sub');
+    overlay.hidden=!cue;
+    if(cue){
+      const cfg=project.subtitles.settings;
+      overlay.textContent=cue.text;
+      overlay.style.top=({top:19,center:50,bottom:80}[cfg.position])+'%';
+      overlay.style.fontSize=Math.max(9,Math.min(frame.clientWidth,frame.clientHeight)*({sm:.032,md:.044,lg:.057}[cfg.size]))+'px';
+      overlay.style.background=cfg.backdrop?'rgba(0,0,0,.72)':'transparent';
+    }
     const sceneChanged = activeScene && activeScene.id !== uiState.lastSceneId;
     uiState.lastSceneId = activeScene ? activeScene.id : null;
 
@@ -583,7 +664,7 @@
 
     if (activeScene) {
       headlineEl.textContent = activeScene.title || 'Без заголовка';
-      captionEl.textContent = activeScene.caption || '';
+      captionEl.textContent = cue?.text===activeScene.caption?'':activeScene.caption || '';
       if (style.template === 'signal') {
         badgeEl.hidden = false;
         badgeEl.textContent = style.accent === 'bull' ? 'BULL · СЦЕНАРИЙ' : style.accent === 'bear' ? 'BEAR · СЦЕНАРИЙ' : 'THS · КАРТОЧКА';
@@ -631,6 +712,7 @@
   }
 
   function renderAll(state) {
+    if(uiState.playing&&tracksRevision!==state.revision)stopPlayback();
     const { project, selectedId, canUndo, canRedo, dirty, lastSavedAt, engineMode } = state;
     const { meta, scenes } = project;
 
@@ -651,7 +733,7 @@
     const aspectInfo = getAspectInfo(meta.aspect);
     $('stage-aspect-badge').textContent = `${meta.aspect} · ${aspectInfo.width}×${aspectInfo.height}`;
     $('stage-fps-badge').textContent = `${meta.fps || 30} fps · ${meta.resolution || '1080p'}`;
-    $('engine-badge').textContent = engineMode === 'adapter-v1' ? 'v0.4 UI · adapter' : 'v0.4 UI · core v0.3';
+    $('engine-badge').textContent = engineMode === 'adapter-v1' ? 'v0.4 UI · adapter' : 'v0.5 · THS Studio';
 
     const savePill = $('save-indicator');
     if (dirty) {
@@ -1384,6 +1466,7 @@
   }
 
   // Инициализация (сохранена логика ThsStorage из b20d10d)
+  bindTracks();
   initTemplateGallery();
   initResizers();
   bindEvents();
@@ -1403,6 +1486,6 @@
     };
     window.ThsStorage(Studio, warn)
       .catch(() => warn('Скачайте ZIP перед выходом.'))
-      .finally(() => { shell.inert = false; });
+      .finally(() => { shell.inert = false;$('save-copy').disabled=!Studio.projects; });
   }
 })();

@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="THS Studio">
-  <title>THS Mini Studio v0.4</title>
+  <title>THS Mini Studio v0.5</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=0.4">
+  <link rel="stylesheet" href="styles.css?v=0.5">
 </head>
 <body data-mobile-tab="scenes" data-brand="ths">
   <div id="app" class="studio-shell">
@@ -178,7 +178,7 @@
           <div class="stage-meta">
             <span id="stage-aspect-badge" class="mono-pill">9:16 · 1080×1920</span>
             <span id="stage-fps-badge" class="mono-pill">30 fps · 1080p</span>
-            <span id="engine-badge" class="mono-pill subtle">v0.4 UI</span>
+            <span id="engine-badge" class="mono-pill subtle">v0.5 UI</span>
           </div>
           <div class="stage-zoom">
             <label for="preview-zoom" class="helper-text">Масштаб</label>
@@ -195,6 +195,7 @@
 
         <div id="preview-shell" class="preview-shell">
           <div id="stage-frame" class="stage-frame aspect-9-16 tpl-graphite-gold accent-gold align-center">
+            <div id="stage-sub" hidden></div>
             <div id="stage-bg" class="stage-bg"></div>
             <div id="stage-dim" class="stage-dim"></div>
             <div class="stage-aura" aria-hidden="true"></div>
@@ -350,7 +351,7 @@
             <div class="section-block dev-slots">
               <div class="section-head">
                 <span class="section-label">МЕДИА И АУДИО-СЛОТЫ (V2)</span>
-                <span class="badge-dev">Ожидает media.js / audio.js</span>
+                <span class="badge-dev">Слоты сцены</span>
               </div>
               <p class="helper-text">Слоты <code>mediaId</code>, <code>audioId</code>, <code>voiceId</code> сохраняются в проекте и активируются после подключения модулей ядра.</p>
             </div>
@@ -372,7 +373,7 @@
               <strong>Редактор субтитров</strong>
               <span id="subtitles-status-badge" class="badge-dev">Ожидает subtitles.js</span>
             </div>
-            <p class="helper-text">Интерфейс готов к подключению <code>subtitles.js</code>. Автогенерация, синхронизация по словам и экспорт SRT станут активны после интеграции модуля ядра.</p>
+            <p class="helper-text">Реплики берутся из подписей или заголовков. После изменения длительности или порядка сцен создайте их заново. Текст можно отредактировать до экспорта.</p>
           </div>
 
           <div class="section-block">
@@ -410,8 +411,9 @@
           </div>
 
           <div class="btn-row">
-            <button id="btn-sub-auto" class="btn btn-glass btn-sm" type="button" disabled title="Ожидает subtitles.js">Автосубтитры (в разработке)</button>
-            <button id="btn-sub-srt" class="btn btn-ghost btn-sm" type="button" disabled title="Ожидает subtitles.js">Экспорт SRT</button>
+            <button id="btn-sub-auto" class="btn btn-glass btn-sm" type="button" disabled>Из сцен</button>
+            <button id="btn-sub-clear" class="btn btn-ghost btn-sm" type="button">Убрать</button>
+            <button id="btn-sub-srt" class="btn btn-ghost btn-sm" type="button" disabled>Экспорт SRT</button>
           </div>
         </div>
 
@@ -450,7 +452,7 @@
 
             <details class="ai-card">
               <summary>6. Автоматический монтаж <span class="badge-dev">В разработке</span></summary>
-              <p class="helper-text">Авто-синхронизация сцен с голосом и приглушение музыки будут доступны после подключения <code>audio.js</code> и <code>renderer.js</code>.</p>
+              <p class="helper-text">Приглушение музыки доступно в микшере. Автоматической синхронизации с речью пока нет.</p>
             </details>
 
             <details class="ai-card">
@@ -494,7 +496,7 @@
       <div id="audio-mixer-drawer" class="audio-mixer" hidden>
         <div class="mixer-head">
           <span class="section-label">ВИЗУАЛЬНЫЙ РЕДАКТОР АУДИОДОРОЖЕК</span>
-          <span id="audio-status-badge" class="badge-dev">Ожидает audio.js · в разработке</span>
+          <span id="audio-status-badge" class="badge-dev">Web Audio недоступен</span>
         </div>
         <div class="mixer-channels">
           <div class="mixer-channel" data-channel="voice">
@@ -576,7 +578,7 @@
               <span>Голос</span>
               <span class="badge-dev">В разработке</span>
             </div>
-            <div class="track-lane future-lane">Независимая дорожка речи (<code>audio.js</code> — в разработке)</div>
+            <div class="track-lane future-lane">Голос настраивается в микшере</div>
           </div>
 
           <div class="track-row is-future" data-future-track hidden>
@@ -592,7 +594,7 @@
               <span>Звуковые эффекты</span>
               <span class="badge-dev">В разработке</span>
             </div>
-            <div class="track-lane future-lane">SFX-дорожка (<code>audio.js</code> — в разработке)</div>
+            <div class="track-lane future-lane">Эффекты настраиваются в микшере</div>
           </div>
 
           <div id="timeline-playhead" class="timeline-playhead" aria-hidden="true"></div>
@@ -652,8 +654,9 @@
           <span class="section-label">СОХРАНЁННЫЕ ПРОЕКТЫ</span>
           <span id="projects-multi-badge" class="badge-dev">Режим 1 черновика</span>
         </div>
+        <button id="save-copy" type="button" class="btn btn-glass btn-sm" disabled>Сохранить отдельную копию</button>
         <div id="saved-projects-list" class="saved-projects-list">
-          <p class="helper-text">Сейчас <code>storage.js</code> хранит один активный черновик с автосохранением. Библиотека нескольких проектов подключится автоматически после расширения <code>storage.js</code>.</p>
+          <p class="helper-text">Копии хранятся в этом браузере.</p>
         </div>
       </div>
 
@@ -738,11 +741,13 @@
   <output id="toast" class="toast" role="status" aria-live="polite"></output>
 
   <script src="fflate.js"></script>
-  <script src="core.js?v=0.3"></script>
-  <script src="storage.js?v=0.3"></script>
-  <script src="files.js?v=0.3"></script>
-  <script src="mov.js?v=0.3"></script>
-  <script src="export.js?v=0.3"></script>
-  <script src="ui.js?v=0.4"></script>
+  <script src="core.js?v=0.5"></script>
+  <script src="audio.js?v=0.5"></script>
+  <script src="subtitles.js?v=0.5"></script>
+  <script src="storage.js?v=0.5"></script>
+  <script src="files.js?v=0.5"></script>
+  <script src="mov.js?v=0.5"></script>
+  <script src="export.js?v=0.5"></script>
+  <script src="ui.js?v=0.5"></script>
 </body>
 </html>

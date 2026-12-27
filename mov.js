@@ -16,12 +16,13 @@ window.ThsMov = async function(canvas,draw,scenes,audio,signal){
   const one=u32(1),zero=u32(0),scale=u32(65536);
   const matrix=concat(scale,z(12),scale,z(12),u32(0x40000000));
   const timescale=1000, rate=24000;
-  const seconds=scenes.reduce((n,s)=>n+s.seconds,0);
+  const seconds=Math.round(scenes.reduce((n,s)=>n+s.seconds,0));
   const duration=seconds*timescale;
   if(seconds>300)throw Error('Для MOV выберите до 5 минут');
   const frames=[];
   for(const scene of scenes){
     if(signal.aborted)throw Error('Отменено');
+    window.ThsExportProgress?.(100*frames.length/scenes.length,"Подготовка MOV");
     draw(scene);
     const img=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.92));
     if(img?.type!=='image/jpeg')throw Error('Нет поддержки JPEG');
@@ -29,8 +30,8 @@ window.ThsMov = async function(canvas,draw,scenes,audio,signal){
   }
   let pcm;
   if(audio){
-    const ctx=new OfflineAudioContext(1,rate,rate);
-    const a=await ctx.decodeAudioData(await audio.file.arrayBuffer());
+    const ctx=audio.buffer?null:new OfflineAudioContext(1,rate,rate);
+    const a=audio.buffer||await ctx.decodeAudioData(await audio.file.arrayBuffer());
     const channels=Array.from({length:a.numberOfChannels},(_,i)=>a.getChannelData(i));
     pcm=z(seconds*rate*2);
     const view=new DataView(pcm.buffer);
@@ -56,7 +57,7 @@ window.ThsMov = async function(canvas,draw,scenes,audio,signal){
       box('jpeg',z(6),u16(1),z(16),u16(w),u16(h),u32(72*65536),u32(72*65536),zero,u16(1),z(32),u16(24),u16(65535));
     const count=u32(sound?seconds*rate:frames.length);
     const timing=sound?box('stts',zero,one,count,one):
-      box('stts',zero,count,...scenes.map(s=>concat(one,u32(s.seconds*unit))));
+      box('stts',zero,count,...scenes.map(s=>concat(one,u32(Math.round(s.seconds*unit)))));
     const table=box('stbl',box('stsd',zero,one,desc),timing,
       box('stsc',zero,one,one,sound?count:one,one),
       sound?box('stsz',zero,u32(2),count):box('stsz',zero,zero,count,...frames.map(f=>u32(f.size))),

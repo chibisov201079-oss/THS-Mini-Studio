@@ -788,3 +788,12 @@ input:disabled, textarea:disabled, select:disabled { opacity: 0.48; cursor: not-
   .mobile-nav { padding: 3px 6px; }
   .mob-tab { min-height: 32px; }
 }
+
+#stage-sub {position:absolute;z-index:8;left:6%;width:88%;transform:translateY(-50%);color:white;font-weight:700;line-height:1.25;text-align:center;padding:1%;text-shadow:0 1px 4px #000;overflow-wrap:anywhere;white-space:pre-line;pointer-events:none}
+.audio-mixer {max-height:calc(100% - 46px);overflow:auto}
+.mixer-channel {min-width:0}
+.clips {display:grid;gap:5px;grid-template-columns:minmax(0,1fr);font-size:12px}
+.clips button {white-space:normal;overflow-wrap:anywhere}
+.clips select,.sub-cue textarea {width:100%;min-width:0}
+.mixer-channel button[aria-pressed=true] {color:#10141a;background:var(--gold)}
+@media(max-width:680px){.mixer-channels {grid-template-columns:minmax(0,1fr)}}

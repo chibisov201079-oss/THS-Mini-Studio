@@ -9,19 +9,21 @@
 'use strict';
 
 const CACHE_PREFIX = 'ths-mini-studio-app-';
-const CACHE_VERSION = 'v0.4.0';
+const CACHE_VERSION = 'v0.5.0';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=0.4',
-  './ui.js?v=0.4',
-  './core.js?v=0.3',
-  './storage.js?v=0.3',
-  './files.js?v=0.3',
-  './mov.js?v=0.3',
-  './export.js?v=0.3',
+  './styles.css?v=0.5',
+  './ui.js?v=0.5',
+  './core.js?v=0.5',
+  './audio.js?v=0.5',
+  './subtitles.js?v=0.5',
+  './storage.js?v=0.5',
+  './files.js?v=0.5',
+  './mov.js?v=0.5',
+  './export.js?v=0.5',
   './fflate.js',
   './manifest.json',
   './assets/ths-shield.png',
@@ -38,12 +40,8 @@ function isInsideStudioScope(url) {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      // Кэшируем файлы по одному, чтобы отсутствие опционального файла не сорвало установку
-      await Promise.allSettled(
-        APP_SHELL.map((asset) =>
-          cache.add(new Request(asset, { cache: 'reload' })).catch(() => {})
-        )
-      );
+      // Activate only after the complete offline shell is available.
+      await cache.addAll(APP_SHELL.map(asset=>new Request(asset,{cache:'reload'})));
     })
   );
 });

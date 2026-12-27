@@ -31,7 +31,8 @@
     }
     const logo=$('stage-watermark-img');
     if(!logo.parentElement.hidden) await logo.decode();
-    function draw(scene,t=2){
+    function draw(scene,t=2,time=api.getSceneStart(project.scenes,scene.id)){
+      const cue=project.subtitles?.cues.find(c=>c.start<=time&&time<c.end&&c.text);
       const s=scene.style, img=images.get(s.bgMediaId);
       const gradient=ctx.createLinearGradient(0,0,w,h);
       gradient.addColorStop(0,'#1c283a');gradient.addColorStop(1,'#070a0f');
@@ -47,7 +48,7 @@
         ctx.fillText($('stage-watermark-text').textContent,w*.06+u*.1,h*.05+u*.055);
       }
       const accent=colors[s.accent],center=s.align==='center';
-      const blocks=[[s.template==='signal'?s.accent.toUpperCase():'',.035,accent],[scene.title,.078,accent],[scene.caption,.047,'#F1F5F9']];
+      const blocks=[[s.template==='signal'?s.accent.toUpperCase():'',.035,accent],[scene.title,.078,accent],[cue&&cue.text===scene.caption?'':scene.caption,.047,'#F1F5F9']];
       let rows,total;
       for(let factor=1;factor>.44;factor-=.05){
         rows=[];total=0;
@@ -70,6 +71,24 @@
         ctx.fillStyle=row.color;ctx.font=row.font;ctx.fillText(row.line,center?w/2:w*.09,(h-total)/2+row.y);
       }
       ctx.restore();
+      if(cue){
+        const {size,position,backdrop}=project.subtitles.settings;
+        ctx.save();
+        let px=u*({sm:.032,md:.044,lg:.057}[size]),rows;
+        do{
+          ctx.font='bold '+px+'px sans-serif';
+          rows=lines(ctx,cue.text,w*.84);
+          if(rows.length*px*1.25<h*.28)break;
+          px*=.9;
+        }while(px>6);
+        const line=px*1.25,block=rows.length*line;
+        const y=position==='top'?h*.14:position==='center'?(h-block)/2:h*.86-block;
+        ctx.textAlign='center';ctx.textBaseline='middle';
+        if(backdrop){ctx.fillStyle='rgba(0,0,0,.72)';ctx.fillRect(w*.055,y-px*.2,w*.89,block+px*.4)}
+        ctx.fillStyle='#fff';ctx.shadowBlur=4;ctx.shadowColor='black';
+        rows.forEach((text,i)=>ctx.fillText(text,w/2,y+(i+.5)*line));
+        ctx.restore();
+      }
     }
     scenes.forEach(scene=>draw(scene));
     return {canvas,draw};
@@ -86,7 +105,7 @@
       stream=canvas.captureStream(project.meta.fps);
       if(audio){
         source=ac.createBufferSource();
-        source.buffer=await ac.decodeAudioData(await audio.file.arrayBuffer());
+        source.buffer=audio.buffer||await ac.decodeAudioData(await audio.file.arrayBuffer());
         const dest=ac.createMediaStreamDestination();source.connect(dest);
         stream.addTrack(dest.stream.getAudioTracks()[0]);
       }
@@ -106,7 +125,8 @@
           const t=(performance.now()-start)/1000;
           if(t>=duration){clearInterval(timer);complete=true;rec.stop();return}
           const sc=project.scenes[api.at(project.scenes,t)];
-          draw(sc,t-api.getSceneStart(project.scenes,sc.id));
+          draw(sc,t-api.getSceneStart(project.scenes,sc.id),t);
+          window.ThsExportProgress?.(100*t/duration,"Запись видео");
           $('output-info').textContent='Запись '+Math.floor(t)+' / '+duration+' с';
         },1000/project.meta.fps);
       });
@@ -120,8 +140,10 @@
     const dialog=$('output-dialog'),info=$('output-info'),select=$('soundtrack');
     const sounds=api.media.files().filter(m=>m.file.type.startsWith('audio/'));
     select.replaceChildren(new Option('Без звука',''),...sounds.map(m=>new Option(m.file.name,m.id)));
-    select.hidden=!sounds.length;
-    if(sounds.length===1)select.selectedIndex=1;
+    const hasMix=!!project.audio?.clips.length;
+    if(hasMix)select.add(new Option('Микшер · все каналы','@mix'));
+    select.hidden=!sounds.length&&!hasMix;
+    if(hasMix)select.value="@mix";else if(sounds.length===1)select.selectedIndex=1;
     $('file-result').hidden=true;$('output-preview').hidden=true;
     info.textContent='PNG сохраняет текущий кадр. Видео записывает все сцены с фото и текстом в реальном времени. MOV сохраняет слайды без переходов. Загруженные видео остаются в ZIP.';
     dialog.showModal();
@@ -139,15 +161,22 @@
         try{
           let blob,ext='ths.'+kind;
           $('output-preview').hidden=['zip','json'].includes(kind);
+          let sound=sounds.find(m=>m.id===select.value);
+          if(['video','mov'].includes(kind)&&select.value==='@mix'){
+            info.textContent='Подготовка звука…';
+            sound={buffer:await api.audio.mix(project,ctrl.signal)};
+            ctrl.signal.throwIfAborted();
+          }
           if(kind==='json') blob=new Blob([api.serialize()],{type:'application/json'});
           if(kind==='zip')blob=await ThsFiles.pack(api);
           if(kind==='png'){
-            const {canvas}=await composition(project,[sc],api.media.list());
+            const {canvas,draw}=await composition(project,[sc],api.media.list());
+            draw(sc,2,Math.min(time,api.getDuration(project.scenes)-.001));
             blob=await new Promise(resolve=>canvas.toBlob(resolve));ext='png';
           }
           if(kind==='video'){
             try{
-              [blob,ext]=await movie(project,sounds.find(m=>m.id===select.value),ctrl.signal);
+              [blob,ext]=await movie(project,sound,ctrl.signal);
             }catch(e){
               if(ctrl.signal.aborted||document.hidden)throw e;
               info.textContent='Обычная запись недоступна. Готовим MOV со слайдами без переходов…';
@@ -155,7 +184,13 @@
           }
           if(kind==='mov'||(kind==='video'&&!blob)){
             const {canvas,draw}=await composition(project,project.scenes,api.media.list());
-            blob=await ThsMov(canvas,draw,project.scenes,sounds.find(m=>m.id===select.value),ctrl.signal);
+            // Split stills at caption boundaries to retain custom timecodes.
+            const total=api.getDuration(project.scenes);
+            const cuts=[0,total,...project.scenes.map(s=>api.getSceneStart(project.scenes,s.id)),
+              ...(project.subtitles?.cues||[]).flatMap(c=>[c.start,c.end])];
+            const points=Array.from(new Set(cuts.map(t=>Math.round(t*1000)).filter(t=>t<=total*1000))).sort((a,b)=>a-b);
+            const frames=points.slice(0,-1).map((ms,i)=>({time:ms/1000,seconds:(points[i+1]-ms)/1000}));
+            blob=await ThsMov(canvas,f=>draw(project.scenes[api.at(project.scenes,f.time)],2,f.time),frames,sound,ctrl.signal);
             ext='mov';
           }
 

@@ -141,6 +141,8 @@ const baseCore = (() => {
       return {
         version: 2,
         meta: makeDefaultMeta(raw.meta || {}),
+        ...(raw.audio?{audio:engine.audio.normalize(raw.audio)}:{}),
+        ...(raw.subtitles?{subtitles:engine.subtitles.normalize(raw.subtitles)}:{}),
         scenes: raw.scenes.map((sc, i) => normalizeScene(sc, i))
       };
     }
@@ -209,7 +211,12 @@ const baseCore = (() => {
   }
 
   const engine = {
-    version: '0.3',
+    version: '0.5',
+    setTrack(key,raw){
+      if(!['audio','subtitles'].includes(key))throw Error('Неизвестная дорожка');
+      const data=engine[key].normalize(raw);
+      pushUndo();project[key]=data;touch();emit();
+    },
     ASPECTS,
     CATEGORIES,
 
@@ -426,7 +433,7 @@ const baseCore = (() => {
     restore(data) {
       project=migrateProject(data.project);
       selectedId=project.scenes.some(s=>s.id===data.selectedId)?data.selectedId:project.scenes[0]?.id||null;
-      sessionMedia=data.media||[]; lastSavedAt=data.savedAt;
+      sessionMedia=data.media||[]; lastSavedAt=data.savedAt;revision++;
       storageAvailable=true; dirty=false; undoStack=[]; redoStack=[]; emit();
     },
     markSaved(seq,time) {
@@ -503,6 +510,7 @@ const baseCore = (() => {
         if(!sessionMedia.some(x=>x.id===id)) return;
         if(project.scenes.some(s=>s.locked && [s.style.bgMediaId,s.mediaId,s.audioId,s.voiceId].includes(id)))
           throw Error('Файл используется закреплённой сценой');
+        if(project.audio?.clips.some(c=>c.mediaId===id))throw Error("Сначала уберите клип из микшера");
         pushUndo(); sessionMedia=sessionMedia.filter(x=>x.id!==id);
         for(const s of project.scenes){
           if(s.style.bgMediaId===id)s.style.bgMediaId=null;
