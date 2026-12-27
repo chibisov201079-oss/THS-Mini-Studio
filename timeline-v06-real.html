@@ -9,8 +9,7 @@
  const exporter=ThsVideoExport.create({timelineApi:V,media,mediaApi:M});
  const bridge=ThsStudioVideoBridge.create({timelineApi:V,media,renderer,exporter});
  const ui=ThsTimelineUI.mount(document.getElementById('studio-root'),bridge,{
-  onAspectChange(aspect,canvas){const d=ThsVideoExport.dimensions('720p',aspect);canvas.width=d.width;canvas.height=d.height;bridge.seek(bridge.getState().playheadMs)},
-  onLoadDemo(){alert('Добавьте собственные видео или фото. Эта страница использует настоящий декодер, не демонстрационные заглушки.')}
+  onAspectChange(aspect,canvas){const d=ThsVideoExport.dimensions('720p',aspect);canvas.width=d.width;canvas.height=d.height;bridge.seek(bridge.getState().playheadMs)}
  });
  window.addEventListener('pagehide',e=>{if(!e.persisted){ui.destroy();bridge.dispose()}});
 })();
