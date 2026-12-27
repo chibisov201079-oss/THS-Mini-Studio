@@ -73,6 +73,7 @@
       adapter:()=>window.ThsMontagePersistence.openDraftDB({scope:new URL('.',window.location.href).pathname}),
       onRestored({metadata,aspect}){ui.replaceMediaMeta(metadata);ui.setAspect(aspect);fitCanvas(aspect,ui.getCanvas());Promise.resolve().then(()=>bridge.seek(bridge.getState().playheadMs)).catch(()=>{})}
     });
+    ui.attachPersistence(persistence);
     persistence.ready.finally(()=>{montageRoot.inert=false;montageRoot.removeAttribute('aria-busy')});
     document.addEventListener('visibilitychange',()=>{if(document.hidden)void persistence.flush()});
     window.addEventListener('beforeunload',e=>{if(persistence.hasPending()){e.preventDefault();e.returnValue=''}});
