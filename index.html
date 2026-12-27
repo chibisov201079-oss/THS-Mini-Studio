@@ -6,18 +6,28 @@
   <meta name="theme-color" content="#0B1017">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>THS Mini Studio v0.3</title>
+  <meta name="apple-mobile-web-app-title" content="THS Studio">
+  <title>THS Mini Studio v0.4</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=0.3">
+  <link rel="stylesheet" href="styles.css?v=0.4">
 </head>
 <body data-mobile-tab="scenes" data-brand="ths">
   <div id="app" class="studio-shell">
+    <!-- БАННЕР ОБНОВЛЕНИЯ SERVICE WORKER -->
+    <div id="sw-update-banner" class="update-banner glass-surface" hidden role="status">
+      <span>Доступна новая версия THS Mini Studio. Ваши проекты сохранятся.</span>
+      <div class="btn-row">
+        <button id="btn-sw-reload" class="btn btn-gold btn-sm" type="button">Обновить</button>
+        <button id="btn-sw-dismiss" class="btn btn-ghost btn-sm" type="button">Позже</button>
+      </div>
+    </div>
+
     <!-- ВЕРХНЯЯ ПАНЕЛЬ ИНСТРУМЕНТОВ -->
     <header class="topbar glass-surface">
       <div class="topbar-group topbar-brand">
-        <button id="btn-toggle-left" class="icon-btn" type="button" title="Свернуть/развернуть левую панель" aria-label="Левая панель">◧</button>
+        <button id="btn-toggle-left" class="icon-btn hide-mobile" type="button" title="Свернуть/развернуть левую панель" aria-label="Левая панель">◧</button>
         <div class="brand-badge">
           <img id="brand-logo" src="assets/ths-shield.png" alt="THS" class="brand-logo">
           <div class="brand-text">
@@ -26,6 +36,7 @@
           </div>
         </div>
         <span id="save-indicator" class="status-pill" title="Статус сохранения">Черновик</span>
+        <span id="offline-pill" class="status-pill is-offline" hidden title="Нет подключения к сети">Офлайн</span>
       </div>
 
       <div class="topbar-group topbar-controls">
@@ -66,6 +77,8 @@
       </div>
 
       <div class="topbar-group topbar-actions">
+        <button id="btn-install-pwa" class="btn btn-glass btn-sm" type="button" hidden title="Установить студию на устройство">⬇ Установить</button>
+        <button id="btn-projects" class="btn btn-ghost" type="button" title="Сохранённые проекты и память устройства">Проекты</button>
         <button id="btn-undo" class="icon-btn" type="button" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled>↶</button>
         <button id="btn-redo" class="icon-btn" type="button" title="Повторить (Ctrl+Y)" aria-label="Повторить" disabled>↷</button>
         <button id="btn-safe-zones" class="icon-btn" type="button" title="Безопасные зоны" aria-label="Безопасные зоны" aria-pressed="false">⊞</button>
@@ -120,9 +133,9 @@
           <div class="section-block">
             <div class="section-head">
               <span class="section-label">БИБЛИОТЕКА МЕДИА</span>
-              <span class="badge-dev">Локально</span>
+              <span class="badge-ok">Локально</span>
             </div>
-            <p class="helper-text">Загрузите изображения или вставьте скриншот через <code>Ctrl+V</code>. Файлы не записываются в <code>.ths.json</code>. Для переноса исходников используйте ZIP.</p>
+            <p class="helper-text">Загрузите фото, аудио или вставьте скриншот через <code>Ctrl+V</code>. Для переноса исходников на другое устройство сохраняйте ZIP.</p>
             <div class="btn-row">
               <button id="btn-upload-media" class="btn btn-gold" type="button">＋ Загрузить файл</button>
               <input id="input-media-file" type="file" accept="image/*,audio/*,video/*" multiple hidden>
@@ -165,7 +178,7 @@
           <div class="stage-meta">
             <span id="stage-aspect-badge" class="mono-pill">9:16 · 1080×1920</span>
             <span id="stage-fps-badge" class="mono-pill">30 fps · 1080p</span>
-            <span id="engine-badge" class="mono-pill subtle">v0.3 UI</span>
+            <span id="engine-badge" class="mono-pill subtle">v0.4 UI</span>
           </div>
           <div class="stage-zoom">
             <label for="preview-zoom" class="helper-text">Масштаб</label>
@@ -202,7 +215,12 @@
             </div>
           </div>
 
-          <button id="btn-exit-fullscreen" class="btn btn-glass fs-exit-btn" type="button" hidden>✕ Выйти из полного экрана</button>
+          <!-- Панель управления в полноэкранном режиме (автоскрытие) -->
+          <div id="fs-hud" class="fs-hud glass-surface" hidden>
+            <button id="fs-play" class="btn btn-gold btn-sm" type="button">▶ Просмотр</button>
+            <span id="fs-time" class="mono-time">00:00.0 / 00:00.0</span>
+            <button id="btn-exit-fullscreen" class="btn btn-glass btn-sm" type="button">✕ Выйти</button>
+          </div>
         </div>
 
         <div class="transport-bar glass-surface">
@@ -215,7 +233,7 @@
             <input id="seek-bar" type="range" min="0" max="0" step="0.1" value="0" aria-label="Позиция воспроизведения">
           </div>
           <div class="transport-right">
-            <button type="button" id="mobile-full" class="icon-btn" aria-label="На весь экран">⤢</button>
+            <button type="button" id="mobile-full" class="icon-btn" aria-label="На весь экран" title="На весь экран">⤢</button>
             <span id="timecode" class="mono-time">00:00.0 / 00:00.0</span>
             <button id="btn-loop" class="icon-btn" type="button" title="Зациклить" aria-label="Зациклить" aria-pressed="false">↻</button>
           </div>
@@ -224,10 +242,11 @@
 
       <div id="resize-right" class="resizer resizer-v hide-mobile" role="separator" aria-orientation="vertical" aria-label="Изменить ширину правой панели"></div>
 
-      <!-- ПРАВАЯ ПАНЕЛЬ: ИНСПЕКТОР СЦЕНЫ И AI STUDIO -->
-      <aside id="right-panel" class="side-panel right-panel glass-surface" aria-label="Настройки сцены и AI Studio">
+      <!-- ПРАВАЯ ПАНЕЛЬ: СЦЕНА / СУБТИТРЫ / AI STUDIO -->
+      <aside id="right-panel" class="side-panel right-panel glass-surface" aria-label="Настройки сцены, субтитров и AI Studio">
         <div class="panel-tabs" role="tablist">
           <button type="button" class="tab-btn is-active" data-right-tab="inspector" role="tab" aria-selected="true">Сцена</button>
+          <button type="button" class="tab-btn" data-right-tab="subtitles" role="tab" aria-selected="false">Субтитры</button>
           <button type="button" class="tab-btn" data-right-tab="ai" role="tab" aria-selected="false">AI Studio</button>
         </div>
 
@@ -331,9 +350,9 @@
             <div class="section-block dev-slots">
               <div class="section-head">
                 <span class="section-label">МЕДИА И АУДИО-СЛОТЫ (V2)</span>
-                <span class="badge-dev">В разработке</span>
+                <span class="badge-dev">Ожидает media.js / audio.js</span>
               </div>
-              <p class="helper-text">Слоты <code>mediaId</code>, <code>audioId</code>, <code>voiceId</code> готовы к подключению <code>media.js</code> и <code>audio.js</code>.</p>
+              <p class="helper-text">Слоты <code>mediaId</code>, <code>audioId</code>, <code>voiceId</code> сохраняются в проекте и активируются после подключения модулей ядра.</p>
             </div>
 
             <div class="inspector-actions">
@@ -344,6 +363,56 @@
               <button id="btn-scene-del" class="btn btn-danger" type="button">Удалить</button>
             </div>
           </form>
+        </div>
+
+        <!-- Вкладка: Редактор субтитров (интерфейс под subtitles.js) -->
+        <div class="panel-body" data-right-pane="subtitles">
+          <div class="ai-notice">
+            <div class="section-head">
+              <strong>Редактор субтитров</strong>
+              <span id="subtitles-status-badge" class="badge-dev">Ожидает subtitles.js</span>
+            </div>
+            <p class="helper-text">Интерфейс готов к подключению <code>subtitles.js</code>. Автогенерация, синхронизация по словам и экспорт SRT станут активны после интеграции модуля ядра.</p>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">НАСТРОЙКИ ОФОРМЛЕНИЯ СУБТИТРОВ</span>
+            <div class="field-row">
+              <div class="field-group">
+                <label for="sub-position">Позиция в кадре</label>
+                <select id="sub-position" disabled>
+                  <option value="bottom" selected>Снизу (над safe-zone)</option>
+                  <option value="center">По центру</option>
+                  <option value="top">Сверху</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="sub-size">Размер шрифта</label>
+                <select id="sub-size" disabled>
+                  <option value="sm">Компактный</option>
+                  <option value="md" selected>Стандартный</option>
+                  <option value="lg">Крупный (Reels)</option>
+                </select>
+              </div>
+            </div>
+            <label class="switch-inline">
+              <input id="sub-backdrop" type="checkbox" checked disabled>
+              <span>Полупрозрачная подложка под субтитрами</span>
+            </label>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <span class="section-label">РЕПЛИКИ ПО СЦЕНАМ</span>
+              <span id="sub-count" class="mono-meta">0 реплик</span>
+            </div>
+            <div id="subtitles-list" class="subtitles-list"></div>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-sub-auto" class="btn btn-glass btn-sm" type="button" disabled title="Ожидает subtitles.js">Автосубтитры (в разработке)</button>
+            <button id="btn-sub-srt" class="btn btn-ghost btn-sm" type="button" disabled title="Ожидает subtitles.js">Экспорт SRT</button>
+          </div>
         </div>
 
         <!-- Вкладка: Будущий AI-центр (AI Studio) -->
@@ -405,18 +474,67 @@
 
     <div id="resize-timeline" class="resizer resizer-h hide-mobile" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту таймлайна"></div>
 
-    <!-- ВИЗУАЛЬНАЯ ШКАЛА ВРЕМЕНИ (TIMELINE) -->
+    <!-- ВИЗУАЛЬНАЯ ШКАЛА ВРЕМЕНИ И АУДИО-МИКШЕР -->
     <section id="timeline-panel" class="timeline-panel glass-surface" aria-label="Визуальная шкала времени">
       <div class="timeline-header">
         <div class="timeline-title-group">
           <span class="section-label">ШКАЛА ВРЕМЕНИ</span>
           <button id="btn-tl-add" class="btn btn-glass btn-sm" type="button">＋ Сцена</button>
           <button id="btn-tl-tracks" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">Все дорожки (6)</button>
+          <button id="btn-tl-mixer" class="btn btn-ghost btn-sm" type="button" aria-expanded="false">Аудио-микшер</button>
         </div>
         <div class="timeline-zoom-group">
           <label for="timeline-zoom" class="helper-text">Масштаб</label>
           <input id="timeline-zoom" type="range" min="18" max="64" step="2" value="32" aria-label="Масштаб шкалы времени">
           <span id="timeline-total" class="mono-meta">0 с</span>
+        </div>
+      </div>
+
+      <!-- Визуальный редактор аудиодорожек (интерфейс под audio.js) -->
+      <div id="audio-mixer-drawer" class="audio-mixer" hidden>
+        <div class="mixer-head">
+          <span class="section-label">ВИЗУАЛЬНЫЙ РЕДАКТОР АУДИОДОРОЖЕК</span>
+          <span id="audio-status-badge" class="badge-dev">Ожидает audio.js · в разработке</span>
+        </div>
+        <div class="mixer-channels">
+          <div class="mixer-channel" data-channel="voice">
+            <div class="mixer-ch-top">
+              <strong>Голос</strong>
+              <span class="mono-meta" data-vol-label="voice">100%</span>
+            </div>
+            <input type="range" min="0" max="100" value="100" data-vol="voice" disabled aria-label="Громкость голоса">
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" data-mute="voice" disabled>Mute</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-solo="voice" disabled>Solo</button>
+            </div>
+          </div>
+
+          <div class="mixer-channel" data-channel="music">
+            <div class="mixer-ch-top">
+              <strong>Музыка</strong>
+              <span class="mono-meta" data-vol-label="music">40%</span>
+            </div>
+            <input type="range" min="0" max="100" value="40" data-vol="music" disabled aria-label="Громкость музыки">
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" data-mute="music" disabled>Mute</button>
+              <label class="switch-inline">
+                <input id="audio-ducking" type="checkbox" checked disabled>
+                <span>Приглушать при речи</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="mixer-channel" data-channel="sfx">
+            <div class="mixer-ch-top">
+              <strong>Звуковые эффекты</strong>
+              <span class="mono-meta" data-vol-label="sfx">75%</span>
+            </div>
+            <input type="range" min="0" max="100" value="75" data-vol="sfx" disabled aria-label="Громкость звуковых эффектов">
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" data-mute="sfx" disabled>Mute</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-solo="sfx" disabled>Solo</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -450,29 +568,29 @@
               <span>Изображения</span>
               <span class="badge-dev">В разработке</span>
             </div>
-            <div class="track-lane future-lane">Фоны сцен доступны в инспекторе · таймлайн-клипы в разработке</div>
+            <div class="track-lane future-lane">Фоны сцен доступны в инспекторе · клипы на таймлайне в разработке</div>
           </div>
 
           <div class="track-row is-future" data-future-track hidden>
             <div class="track-label">
               <span>Голос</span>
-              <input type="range" min="0" max="100" value="100" disabled aria-label="Громкость голоса (в разработке)" title="Громкость голоса — в разработке">
+              <span class="badge-dev">В разработке</span>
             </div>
-            <div class="track-lane future-lane">Дорожка озвучки (<code>audio.js</code> — в разработке)</div>
+            <div class="track-lane future-lane">Независимая дорожка речи (<code>audio.js</code> — в разработке)</div>
           </div>
 
           <div class="track-row is-future" data-future-track hidden>
             <div class="track-label">
               <span>Музыка</span>
-              <input type="range" min="0" max="100" value="40" disabled aria-label="Громкость музыки (в разработке)" title="Громкость музыки — в разработке">
+              <span class="badge-dev">В разработке</span>
             </div>
-            <div class="track-lane future-lane">Фоновая музыка · автоприглушение при речи (в разработке)</div>
+            <div class="track-lane future-lane">Фоновая музыка · автоприглушение при речи (<code>audio.js</code>)</div>
           </div>
 
           <div class="track-row is-future" data-future-track hidden>
             <div class="track-label">
               <span>Звуковые эффекты</span>
-              <input type="range" min="0" max="100" value="75" disabled aria-label="Громкость эффектов (в разработке)" title="Громкость эффектов — в разработке">
+              <span class="badge-dev">В разработке</span>
             </div>
             <div class="track-lane future-lane">SFX-дорожка (<code>audio.js</code> — в разработке)</div>
           </div>
@@ -488,9 +606,63 @@
       <button type="button" class="mob-tab" data-mobile-target="timeline">Таймлайн</button>
       <button type="button" class="mob-tab" data-mobile-target="inspector">Стиль</button>
       <button type="button" class="mob-tab" data-mobile-target="media">Медиа</button>
+      <button type="button" class="mob-tab" data-mobile-target="subtitles">Титры</button>
       <button type="button" class="mob-tab" data-mobile-target="ai">AI</button>
     </nav>
   </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО УПРАВЛЕНИЯ ПРОЕКТАМИ И ПАМЯТЬЮ УСТРОЙСТВА -->
+  <dialog id="projects-dialog" class="studio-dialog glass-surface">
+    <div class="dialog-card">
+      <div class="section-head">
+        <h3>Проекты и память устройства</h3>
+        <button id="btn-projects-close" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+      </div>
+
+      <!-- Индикация доступного места на устройстве -->
+      <div class="storage-box">
+        <div class="section-head">
+          <span class="section-label">ПАМЯТЬ УСТРОЙСТВА</span>
+          <span id="storage-quota-text" class="mono-meta">Проверка…</span>
+        </div>
+        <div class="progress-track">
+          <div id="storage-quota-bar" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div class="section-head">
+          <span class="helper-text">Медиа в текущем проекте (лимит ZIP: 64 МБ)</span>
+          <span id="media-zip-usage" class="mono-meta">0 КБ / 64 МБ</span>
+        </div>
+      </div>
+
+      <!-- Активный локальный черновик -->
+      <div class="section-block">
+        <span class="section-label">ТЕКУЩИЙ ЛОКАЛЬНЫЙ ПРОЕКТ</span>
+        <div id="active-draft-card" class="draft-card"></div>
+        <div class="btn-row">
+          <button id="btn-proj-zip" class="btn btn-gold btn-sm" type="button">Скачать ZIP</button>
+          <button id="btn-proj-json" class="btn btn-glass btn-sm" type="button">Скачать JSON</button>
+          <button id="btn-proj-open" class="btn btn-ghost btn-sm" type="button">Открыть файл</button>
+          <button id="btn-proj-new" class="btn btn-ghost btn-sm" type="button">Новый проект</button>
+        </div>
+      </div>
+
+      <!-- Список сохранённых проектов (под расширение storage.js) -->
+      <div class="section-block">
+        <div class="section-head">
+          <span class="section-label">СОХРАНЁННЫЕ ПРОЕКТЫ</span>
+          <span id="projects-multi-badge" class="badge-dev">Режим 1 черновика</span>
+        </div>
+        <div id="saved-projects-list" class="saved-projects-list">
+          <p class="helper-text">Сейчас <code>storage.js</code> хранит один активный черновик с автосохранением. Библиотека нескольких проектов подключится автоматически после расширения <code>storage.js</code>.</p>
+        </div>
+      </div>
+
+      <!-- Подсказка установки PWA для iPhone -->
+      <div id="ios-install-tip" class="ios-tip" hidden>
+        <strong>Установка на iPhone:</strong> нажмите в Safari кнопку «Поделиться» → «На экран «Домой»», чтобы запускать студию как отдельное приложение.
+      </div>
+    </div>
+  </dialog>
 
   <!-- МОДАЛЬНОЕ ОКНО ПРОВЕРКИ ИМПОРТА И ЗАКРЕПЛЁННЫХ СЦЕН -->
   <dialog id="import-dialog" class="studio-dialog glass-surface">
@@ -512,31 +684,65 @@
     </form>
   </dialog>
 
-  <output id="toast" class="toast" role="status" aria-live="polite"></output>
-
-  <dialog class="studio-dialog" id="output-dialog">
+  <!-- УДОБНОЕ МЕНЮ СОХРАНЕНИЯ, ЭКСПОРТА И ПРОГРЕССА (совместимо с export.js / files.js v0.3) -->
+  <dialog class="studio-dialog glass-surface" id="output-dialog">
     <div class="dialog-card">
-      <h3>Сохранить на устройство</h3>
-      <div class="btn-row"><button class="btn btn-glass" id="make-json">JSON · сценарий</button>
-      <button class="btn btn-glass" id="make-zip">ZIP · с медиа</button></div>
-      <select id="soundtrack" aria-label="Звук для видео"></select>
-      <div class="btn-row"><button class="btn btn-glass" id="make-png">PNG · кадр</button>
-      <button class="btn btn-glass" id="make-video">Видео · все сцены</button><button class="btn btn-glass" id="make-mov">MOV · слайды</button></div>
+      <div class="section-head">
+        <h3>Сохранение и экспорт</h3>
+        <button id="output-close" class="icon-btn" type="button" aria-label="Закрыть" onclick="this.closest('dialog').close()">✕</button>
+      </div>
+
+      <div class="export-group">
+        <span class="section-label">ПРОЕКТ И ПЕРЕНОС МЕЖДУ УСТРОЙСТВАМИ</span>
+        <div class="btn-row">
+          <button class="btn btn-glass" id="make-json" type="button">JSON · сценарий</button>
+          <button class="btn btn-glass" id="make-zip" type="button">ZIP · с медиа</button>
+        </div>
+      </div>
+
+      <div class="export-group">
+        <span class="section-label">ЭКСПОРТ КОНТЕНТА</span>
+        <select id="soundtrack" aria-label="Звук для видео"></select>
+        <div class="btn-row">
+          <button class="btn btn-glass" id="make-png" type="button">PNG · кадр</button>
+          <button class="btn btn-gold" id="make-video" type="button">Видео · все сцены</button>
+          <button class="btn btn-glass" id="make-mov" type="button">MOV · слайды</button>
+        </div>
+      </div>
+
+      <!-- Индикатор прогресса экспорта -->
+      <div id="export-progress-wrap" class="export-progress" hidden>
+        <div class="section-head">
+          <span id="export-stage-label" class="helper-text">Подготовка…</span>
+          <span id="export-progress-pct" class="mono-meta">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="export-progress-bar" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
       <canvas id="output-preview" hidden></canvas>
       <div id="output-info" role="status"></div>
-      <div id="file-result" hidden><p id="file-label"></p>
-        <div class="btn-row"><a id="file-link" class="btn btn-gold" target="_blank" rel="noopener">Скачать</a>
-        <button id="file-share" class="btn btn-glass">Поделиться</button></div>
+
+      <div id="file-result" class="file-result-card" hidden>
+        <p id="file-label" class="mono-meta"></p>
+        <div class="btn-row">
+          <a id="file-link" class="btn btn-gold" target="_blank" rel="noopener">Скачать</a>
+          <button id="file-share" class="btn btn-glass" type="button">Поделиться</button>
+        </div>
         <p class="helper-text">На iPhone выберите «Поделиться» → «Сохранить в Файлы», если браузер открыл просмотр.</p>
       </div>
-      <button id="output-close" class="btn btn-ghost" onclick="this.closest('dialog').close()">Закрыть</button>
     </div>
   </dialog>
+
+  <output id="toast" class="toast" role="status" aria-live="polite"></output>
+
   <script src="fflate.js"></script>
   <script src="core.js?v=0.3"></script>
   <script src="storage.js?v=0.3"></script>
   <script src="files.js?v=0.3"></script>
   <script src="mov.js?v=0.3"></script>
   <script src="export.js?v=0.3"></script>
-  <script src="ui.js?v=0.3"></script>
-</body></html>
+  <script src="ui.js?v=0.4"></script>
+</body>
+</html>

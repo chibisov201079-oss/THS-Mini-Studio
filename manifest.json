@@ -1,7 +1,8 @@
 {
+  "id": "./",
   "name": "THS Mini Studio",
   "short_name": "THS Studio",
-  "description": "Браузерная видеостудия THS Mini Studio для создания вертикальных и горизонтальных сцен без установки программ.",
+  "description": "Автономная браузерная видеостудия THS Mini Studio для ПК, Android и iPhone.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

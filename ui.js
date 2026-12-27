@@ -1,13 +1,14 @@
 /**
- * THS Mini Studio v0.2 — Слой интерфейса (ui.js)
- * Не изменяет состояние напрямую; все операции идут через window.Studio API.
+ * THS Mini Studio v0.4 — Слой интерфейса (ui.js)
+ * Основан строго на vector/core-engine (b20d10d).
+ * Не изменяет состояние ядра напрямую; все операции идут через window.Studio API.
  */
 (() => {
   'use strict';
 
   const Studio = window.Studio;
   if (!Studio || typeof Studio.getState !== 'function') {
-    console.error('THS Mini Studio: Studio API не найден. Подключите core.js и/или adapter-v1.js.');
+    console.error('THS Mini Studio: Studio API не найден. Подключите core.js.');
     return;
   }
 
@@ -79,7 +80,10 @@
     watermark: true,
     customLogoUrl: null,
     pendingImport: null,
-    toastTimer: 0
+    toastTimer: 0,
+    fsIdleTimer: 0,
+    deferredInstallPrompt: null,
+    waitingSw: null
   };
 
   const shell = $('app');
@@ -111,11 +115,350 @@
     return `${String(mins).padStart(2, '0')}:${rem < 10 ? '0' : ''}${rem.toFixed(1)}`;
   }
 
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} ГБ`;
+    if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} МБ`;
+    return `${Math.ceil(n / 1024)} КБ`;
+  }
+
   function getAspectInfo(aspect) {
     return (Studio.ASPECTS && Studio.ASPECTS[aspect]) || { width: 1080, height: 1920, label: aspect };
   }
 
-  // Воспроизведение
+  // =========================================================================
+  // PWA, SERVICE WORKER (СТРОГО ./ = /THS-Mini-Studio/) И ОФЛАЙН-СТАТУС
+  // =========================================================================
+  function initPwaAndSw() {
+    const updateOnline = () => {
+      $('offline-pill').hidden = navigator.onLine !== false;
+    };
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+    updateOnline();
+
+    // Кнопка установки PWA на Android / ПК
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      uiState.deferredInstallPrompt = e;
+      $('btn-install-pwa').hidden = false;
+    });
+
+    window.addEventListener('appinstalled', () => {
+      uiState.deferredInstallPrompt = null;
+      $('btn-install-pwa').hidden = true;
+      showToast('THS Mini Studio установлена на устройство');
+    });
+
+    $('btn-install-pwa').onclick = async () => {
+      if (!uiState.deferredInstallPrompt) return;
+      uiState.deferredInstallPrompt.prompt();
+      try {
+        await uiState.deferredInstallPrompt.userChoice;
+      } catch {}
+      uiState.deferredInstallPrompt = null;
+      $('btn-install-pwa').hidden = true;
+    };
+
+    // Подсказка установки для iPhone Safari (не standalone)
+    const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (isIos && !isStandalone) {
+      $('ios-install-tip').hidden = false;
+    }
+
+    // Регистрация Service Worker строго в пределах текущего каталога студии (./)
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (refreshing) return;
+        refreshing = true;
+        window.location.reload();
+      });
+
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+        const showUpdate = (worker) => {
+          uiState.waitingSw = worker;
+          $('sw-update-banner').hidden = false;
+        };
+        if (reg.waiting) showUpdate(reg.waiting);
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              showUpdate(worker);
+            }
+          });
+        });
+      }).catch(() => {});
+
+      $('btn-sw-reload').onclick = () => {
+        if (uiState.waitingSw) {
+          uiState.waitingSw.postMessage({ type: 'SKIP_WAITING' });
+        } else {
+          window.location.reload();
+        }
+      };
+      $('btn-sw-dismiss').onclick = () => {
+        $('sw-update-banner').hidden = true;
+      };
+    }
+  }
+
+  // =========================================================================
+  // ОПТИМИЗАЦИЯ ЭКРАННОЙ КЛАВИАТУРЫ (Android Chrome / iOS Safari)
+  // =========================================================================
+  function initVirtualKeyboard() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let baseHeight = window.innerHeight;
+
+    const syncViewport = () => {
+      const vh = Math.round(vv.height);
+      document.documentElement.style.setProperty('--vvh', `${vh}px`);
+      if (window.innerHeight > baseHeight) baseHeight = window.innerHeight;
+      const activeTag = document.activeElement?.tagName;
+      const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
+      const kbOpen = window.innerWidth <= 860 && inInput && vh < baseHeight * 0.78;
+      document.body.classList.toggle('keyboard-open', kbOpen);
+      if (kbOpen && document.activeElement?.scrollIntoView) {
+        requestAnimationFrame(() => document.activeElement.scrollIntoView({ block: 'nearest' }));
+      }
+    };
+
+    vv.addEventListener('resize', syncViewport);
+    window.addEventListener('focusin', syncViewport);
+    window.addEventListener('focusout', () => {
+      setTimeout(() => {
+        const tag = document.activeElement?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          document.body.classList.remove('keyboard-open');
+          document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+        }
+      }, 120);
+    });
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => {
+        baseHeight = window.innerHeight;
+        syncViewport();
+      }, 250);
+    });
+    syncViewport();
+  }
+
+  // =========================================================================
+  // ИНДИКАТОР ПРОГРЕССА ЭКСПОРТА (работает с export.js v0.3 + хук для v0.4)
+  // =========================================================================
+  function setExportProgress(percent, label, indeterminate = false) {
+    const wrap = $('export-progress-wrap');
+    const bar = $('export-progress-bar');
+    const pctEl = $('export-progress-pct');
+    const lblEl = $('export-stage-label');
+
+    if (percent === null) {
+      wrap.hidden = true;
+      bar.classList.remove('is-indeterminate');
+      bar.style.width = '0%';
+      return;
+    }
+
+    wrap.hidden = false;
+    bar.classList.toggle('is-indeterminate', Boolean(indeterminate));
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    bar.style.width = `${clamped}%`;
+    pctEl.textContent = indeterminate ? '…' : `${clamped}%`;
+    if (label) lblEl.textContent = label;
+  }
+
+  // Публичный хук для будущего export.js v0.4
+  window.ThsExportProgress = (percent, label) => setExportProgress(percent, label, false);
+
+  function initExportProgressObserver() {
+    const infoEl = $('output-info');
+    if (!infoEl || typeof MutationObserver === 'undefined') return;
+    const obs = new MutationObserver(() => {
+      const text = infoEl.textContent || '';
+      const recMatch = text.match(/Запись\s+(\d+)\s*\/\s*(\d+)\s*с/i);
+      if (recMatch) {
+        const cur = Number(recMatch[1]);
+        const tot = Math.max(1, Number(recMatch[2]));
+        setExportProgress((cur / tot) * 100, `Запись ролика: ${cur} из ${tot} с`, false);
+        return;
+      }
+      if (/Подготовка файла|Готовим MOV/i.test(text)) {
+        setExportProgress(25, text, true);
+        return;
+      }
+      if (/Файл готов|слайды без переходов\. Выберите/i.test(text)) {
+        setExportProgress(100, 'Готово к сохранению', false);
+        return;
+      }
+      if (/PNG сохраняет текущий кадр|остановлена|недоступна|Ошибка|Сократите|Пустой/i.test(text)) {
+        setExportProgress(null);
+      }
+    });
+    obs.observe(infoEl, { childList: true, characterData: true, subtree: true });
+  }
+
+  // =========================================================================
+  // ПАМЯТЬ УСТРОЙСТВА И УПРАВЛЕНИЕ ПРОЕКТАМИ
+  // =========================================================================
+  async function refreshStorageAndProjects() {
+    const state = Studio.getState();
+    const { project, lastSavedAt } = state;
+
+    // Расчёт объёма медиа текущего проекта (лимит ZIP: 64 МБ)
+    const files = Studio.media?.files ? Studio.media.files() : [];
+    const mediaBytes = files.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+    $('media-zip-usage').textContent = `${formatBytes(mediaBytes)} / 64 МБ`;
+
+    // Оценка свободного места устройства через StorageManager API
+    const quotaText = $('storage-quota-text');
+    const quotaBar = $('storage-quota-bar');
+    if (navigator.storage?.estimate) {
+      try {
+        const { usage = 0, quota = 0 } = await navigator.storage.estimate();
+        if (quota > 0) {
+          const pct = Math.min(100, Math.round((usage / quota) * 100));
+          quotaText.textContent = `Занято ${formatBytes(usage)} из ${formatBytes(quota)} (${pct}%)`;
+          quotaBar.style.width = `${Math.max(2, pct)}%`;
+          quotaBar.classList.toggle('is-warn', pct >= 75 && pct < 90);
+          quotaBar.classList.toggle('is-danger', pct >= 90);
+        } else {
+          quotaText.textContent = `Занято ${formatBytes(usage)}`;
+          quotaBar.style.width = '4%';
+        }
+      } catch {
+        quotaText.textContent = 'Квота не раскрывается браузером';
+        quotaBar.style.width = '0%';
+      }
+    } else {
+      quotaText.textContent = 'Квота не раскрывается браузером';
+      quotaBar.style.width = '0%';
+    }
+
+    // Карточка активного черновика
+    const draftCard = $('active-draft-card');
+    draftCard.replaceChildren();
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = project.meta.name || 'Без названия';
+    const metaEl = document.createElement('span');
+    metaEl.className = 'helper-text';
+    const savedStr = lastSavedAt ? new Date(lastSavedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : 'ещё не сохранялся';
+    metaEl.textContent = `Сцен: ${project.scenes.length} · Медиа: ${files.length} · Формат: ${project.meta.aspect} · Сохранено: ${savedStr}`;
+    draftCard.append(titleEl, metaEl);
+
+    // Расширяемый список сохранённых проектов (под будущий storage.js multi-project API)
+    const listBox = $('saved-projects-list');
+    if (Studio.projects && typeof Studio.projects.list === 'function') {
+      $('projects-multi-badge').textContent = 'Библиотека активна';
+      $('projects-multi-badge').className = 'badge-ok';
+      try {
+        const projects = await Studio.projects.list();
+        listBox.replaceChildren();
+        if (!projects.length) {
+          const p = document.createElement('p');
+          p.className = 'helper-text';
+          p.textContent = 'Сохранённых проектов пока нет.';
+          listBox.append(p);
+        } else {
+          projects.forEach((item) => {
+            const row = document.createElement('div');
+            row.className = 'draft-card';
+            const st = document.createElement('strong');
+            st.textContent = item.name || item.id;
+            const btns = document.createElement('div');
+            btns.className = 'btn-row';
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'btn btn-glass btn-sm';
+            openBtn.textContent = 'Открыть';
+            openBtn.onclick = () => safeCall(() => Studio.projects.open(item.id), 'Проект открыт');
+            btns.append(openBtn);
+            if (typeof Studio.projects.remove === 'function') {
+              const delBtn = document.createElement('button');
+              delBtn.type = 'button';
+              delBtn.className = 'btn btn-danger btn-sm';
+              delBtn.textContent = 'Удалить';
+              delBtn.onclick = () => safeCall(() => Studio.projects.remove(item.id), 'Проект удалён');
+              btns.append(delBtn);
+            }
+            row.append(st, btns);
+            listBox.append(row);
+          });
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  }
+
+  // =========================================================================
+  // МОДУЛИ АУДИО И СУБТИТРОВ (ЧЕСТНОЕ ПОДКЛЮЧЕНИЕ ПО ГОТОВНОСТИ ЯДРА)
+  // =========================================================================
+  function syncFutureModuleCapabilities() {
+    const audioReady = Boolean(Studio.audio && typeof Studio.audio.isAvailable === 'function' && Studio.audio.isAvailable());
+    const audioBadge = $('audio-status-badge');
+    if (audioReady) {
+      audioBadge.textContent = 'audio.js активен';
+      audioBadge.className = 'badge-ok';
+      document.querySelectorAll('#audio-mixer-drawer input, #audio-mixer-drawer button').forEach((el) => { el.disabled = false; });
+    }
+
+    const subReady = Boolean(Studio.subtitles && typeof Studio.subtitles.isAvailable === 'function' && Studio.subtitles.isAvailable());
+    const subBadge = $('subtitles-status-badge');
+    if (subReady) {
+      subBadge.textContent = 'subtitles.js активен';
+      subBadge.className = 'badge-ok';
+      ['sub-position', 'sub-size', 'sub-backdrop', 'btn-sub-auto', 'btn-sub-srt'].forEach((id) => {
+        const el = $(id);
+        if (el) el.disabled = false;
+      });
+    }
+  }
+
+  function renderSubtitlesList(state) {
+    const { scenes } = state.project;
+    $('sub-count').textContent = `${scenes.length} реплик`;
+    const wrap = $('subtitles-list');
+    wrap.replaceChildren();
+
+    if (!scenes.length) {
+      const empty = document.createElement('p');
+      empty.className = 'helper-text';
+      empty.textContent = 'Добавьте сцены, чтобы увидеть таймкоды реплик.';
+      wrap.append(empty);
+      return;
+    }
+
+    let cursor = 0;
+    scenes.forEach((sc, idx) => {
+      const start = cursor;
+      const end = cursor + sc.seconds;
+      cursor = end;
+      const cue = document.createElement('div');
+      cue.className = 'sub-cue';
+      const time = document.createElement('span');
+      time.className = 'sub-cue-time';
+      time.textContent = `#${idx + 1} · ${formatTime(start)} → ${formatTime(end)}`;
+      const txt = document.createElement('span');
+      txt.className = 'sub-cue-text';
+      txt.textContent = sc.caption || sc.title || '(пустая сцена)';
+      cue.onclick = () => {
+        stopPlayback();
+        Studio.selectScene(sc.id);
+        uiState.time = start;
+        renderPreview(Studio.getState());
+      };
+      cue.append(time, txt);
+      wrap.append(cue);
+    });
+  }
+
+  // =========================================================================
+  // ВОСПРОИЗВЕДЕНИЕ И ПОЛНОЭКРАННЫЙ HUD
+  // =========================================================================
   function stopPlayback() {
     if (uiState.frameId) {
       cancelAnimationFrame(uiState.frameId);
@@ -123,6 +466,7 @@
     }
     uiState.playing = false;
     $('btn-play').textContent = '▶ Просмотр';
+    $('fs-play').textContent = '▶ Просмотр';
   }
 
   function startPlayback() {
@@ -133,6 +477,7 @@
 
     uiState.playing = true;
     $('btn-play').textContent = '⏸ Пауза';
+    $('fs-play').textContent = '⏸ Пауза';
     const begin = performance.now() - uiState.time * 1000;
 
     const tick = (now) => {
@@ -156,7 +501,57 @@
     uiState.frameId = requestAnimationFrame(tick);
   }
 
-  // Рендер предпросмотра и положения playhead
+  function isFullscreenActive() {
+    return Boolean(document.fullscreenElement || $('preview-shell').classList.contains('is-pseudo-fullscreen'));
+  }
+
+  function pokeFsHud() {
+    const hud = $('fs-hud');
+    if (!isFullscreenActive()) {
+      hud.hidden = true;
+      return;
+    }
+    hud.hidden = false;
+    hud.classList.remove('is-idle');
+    clearTimeout(uiState.fsIdleTimer);
+    uiState.fsIdleTimer = setTimeout(() => {
+      if (isFullscreenActive()) hud.classList.add('is-idle');
+    }, 2800);
+  }
+
+  function toggleFullscreen() {
+    const previewShell = $('preview-shell');
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (previewShell.classList.contains('is-pseudo-fullscreen')) {
+      previewShell.classList.remove('is-pseudo-fullscreen');
+      $('fs-hud').hidden = true;
+      return;
+    }
+    if (previewShell.requestFullscreen) {
+      previewShell.requestFullscreen().then(pokeFsHud).catch(() => {
+        previewShell.classList.add('is-pseudo-fullscreen');
+        pokeFsHud();
+      });
+    } else {
+      previewShell.classList.add('is-pseudo-fullscreen');
+      pokeFsHud();
+    }
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement) {
+      pokeFsHud();
+    } else {
+      $('fs-hud').hidden = true;
+    }
+  });
+
+  // =========================================================================
+  // РЕНДЕР ПРЕДПРОСМОТРА, ИНСПЕКТОРА И ТАЙМЛАЙНА
+  // =========================================================================
   function renderPreview(state) {
     const { project } = state;
     const scenes = project.scenes;
@@ -172,14 +567,12 @@
 
     frame.className = `stage-frame ${aspectClass} tpl-${style.template} accent-${style.accent} align-${style.align}`;
 
-    // Фон сцены из медиабиблиотеки
     const bgEl = $('stage-bg');
     const mediaList = Studio.media?.list ? Studio.media.list() : [];
     const bgItem = style.bgMediaId ? mediaList.find((m) => m.id === style.bgMediaId && m.type === 'image') : null;
     bgEl.style.backgroundImage = bgItem ? `url("${bgItem.objectUrl}")` : '';
     $('stage-dim').style.background = `rgba(11, 16, 23, ${bgItem ? style.bgDim : 0.25})`;
 
-    // Текст и анимация при смене сцены
     const content = $('stage-content');
     const sceneChanged = activeScene && activeScene.id !== uiState.lastSceneId;
     uiState.lastSceneId = activeScene ? activeScene.id : null;
@@ -207,15 +600,10 @@
       content.className = 'stage-content';
       content.style.setProperty('--tr-dur', `${activeScene.transitionDuration || 0.4}s`);
       void content.offsetWidth;
-      if (style.transition && style.transition !== 'none') {
-        content.classList.add(`tr-${style.transition}`);
-      }
-      if (activeScene.animation && activeScene.animation !== 'none') {
-        content.classList.add(`anim-${activeScene.animation}`);
-      }
+      if (style.transition && style.transition !== 'none') content.classList.add(`tr-${style.transition}`);
+      if (activeScene.animation && activeScene.animation !== 'none') content.classList.add(`anim-${activeScene.animation}`);
     }
 
-    // Водяной знак / бренд
     const wm = $('stage-watermark');
     wm.hidden = !uiState.watermark;
     const logoSrc = project.meta.brand === 'custom' && uiState.customLogoUrl ? uiState.customLogoUrl : 'assets/ths-shield.png';
@@ -224,33 +612,29 @@
     $('brand-logo').src = logoSrc;
     $('brand-label').textContent = project.meta.brand === 'ths' ? 'THS / MINI STUDIO' : 'CUSTOM / MINI STUDIO';
 
-    // Транспорт и бегунок
+    const tc = `${formatTime(uiState.time)} / ${formatTime(total)}`;
     $('seek-bar').max = total;
     $('seek-bar').value = uiState.time;
-    $('timecode').textContent = `${formatTime(uiState.time)} / ${formatTime(total)}`;
+    $('timecode').textContent = tc;
+    $('fs-time').textContent = tc;
     $('btn-play').disabled = !total;
+    $('fs-play').disabled = !total;
     $('btn-prev-scene').disabled = !total;
     $('btn-next-scene').disabled = !total;
 
-    // Playhead на таймлайне
-    const labelWidth = window.innerWidth <= 860 ? 112 : 148;
+    const labelWidth = window.innerWidth <= 860 ? 110 : 148;
     $('timeline-playhead').style.left = `${labelWidth + uiState.time * uiState.pxPerSec}px`;
 
-    // Подсветка активной сцены в списке
     document.querySelectorAll('.scene-item').forEach((el) => {
       el.classList.toggle('is-playing', Boolean(activeScene && el.dataset.sceneId === activeScene.id));
     });
   }
 
-  // Полный рендер по снимку состояния Studio
   function renderAll(state) {
     const { project, selectedId, canUndo, canRedo, dirty, lastSavedAt, engineMode } = state;
     const { meta, scenes } = project;
 
-    // Верхняя панель
-    if (document.activeElement !== $('project-name')) {
-      $('project-name').value = meta.name;
-    }
+    if (document.activeElement !== $('project-name')) $('project-name').value = meta.name;
     $('project-category').value = meta.category || 'ths-crypto';
     $('project-fps').value = String(meta.fps || 30);
     $('project-resolution').value = meta.resolution || '1080p';
@@ -267,7 +651,7 @@
     const aspectInfo = getAspectInfo(meta.aspect);
     $('stage-aspect-badge').textContent = `${meta.aspect} · ${aspectInfo.width}×${aspectInfo.height}`;
     $('stage-fps-badge').textContent = `${meta.fps || 30} fps · ${meta.resolution || '1080p'}`;
-    $('engine-badge').textContent = engineMode === 'adapter-v1' ? 'v0.2 UI · adapter-v1' : 'v0.3 · core';
+    $('engine-badge').textContent = engineMode === 'adapter-v1' ? 'v0.4 UI · adapter' : 'v0.4 UI · core v0.3';
 
     const savePill = $('save-indicator');
     if (dirty) {
@@ -285,7 +669,6 @@
     $('btn-redo').disabled = !canRedo;
     $('btn-save').disabled = false;
 
-    // Список сцен слева
     $('scenes-count').textContent = `${scenes.length} / 100`;
     const listEl = $('scene-list');
     listEl.replaceChildren();
@@ -315,8 +698,10 @@
 
     renderMediaLibrary(state);
     renderInspector(state);
+    renderSubtitlesList(state);
     renderTimeline(state);
     renderPreview(state);
+    syncFutureModuleCapabilities();
   }
 
   function renderMediaLibrary(state) {
@@ -434,7 +819,6 @@
 
     $('timeline-total').textContent = `${total} с`;
 
-    // Линейка времени
     const ruler = $('timeline-ruler');
     ruler.replaceChildren();
     const rulerMax = Math.max(20, total + 10);
@@ -449,7 +833,6 @@
       ruler.append(tick);
     }
 
-    // Дорожка сцен
     const track = $('track-scenes');
     track.replaceChildren();
     track.style.width = `${laneWidth}px`;
@@ -489,9 +872,7 @@
           handle.removeEventListener('pointerup', onUp);
           const deltaSec = Math.round((ev.clientX - startX) / uiState.pxPerSec);
           const nextSec = Math.max(1, Math.min(60, startSec + deltaSec));
-          if (nextSec !== startSec) {
-            safeCall(() => Studio.updateScene(sc.id, { seconds: nextSec }));
-          }
+          if (nextSec !== startSec) safeCall(() => Studio.updateScene(sc.id, { seconds: nextSec }));
         };
         handle.addEventListener('pointermove', onMove);
         handle.addEventListener('pointerup', onUp);
@@ -509,7 +890,6 @@
     });
   }
 
-  // Галерея шаблонов
   function initTemplateGallery() {
     const wrap = $('template-gallery');
     wrap.replaceChildren();
@@ -517,7 +897,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'template-card';
-      btn.innerHTML = `<strong></strong><span></span>`;
+      btn.innerHTML = '<strong></strong><span></span>';
       btn.querySelector('strong').textContent = tpl.name;
       btn.querySelector('span').textContent = tpl.desc;
       btn.onclick = () => {
@@ -532,7 +912,6 @@
     });
   }
 
-  // Перетаскиваемые разделители панелей
   function initResizers() {
     const bindDrag = (el, onDrag) => {
       if (!el) return;
@@ -559,62 +938,32 @@
       document.documentElement.style.setProperty('--right-w', `${w}px`);
     });
     bindDrag($('resize-timeline'), (e) => {
-      const h = Math.max(130, Math.min(window.innerHeight * 0.45, window.innerHeight - e.clientY - 8));
+      const h = Math.max(132, Math.min(window.innerHeight * 0.46, window.innerHeight - e.clientY - 8));
       document.documentElement.style.setProperty('--timeline-h', `${h}px`);
     });
   }
 
-  // Полноэкранный режим с фолбэком для iOS Safari
-  function toggleFullscreen() {
-    const previewShell = $('preview-shell');
-    const exitBtn = $('btn-exit-fullscreen');
-
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-      return;
-    }
-    if (previewShell.classList.contains('is-pseudo-fullscreen')) {
-      previewShell.classList.remove('is-pseudo-fullscreen');
-      exitBtn.hidden = true;
-      return;
-    }
-
-    if (previewShell.requestFullscreen) {
-      previewShell.requestFullscreen().catch(() => {
-        previewShell.classList.add('is-pseudo-fullscreen');
-        exitBtn.hidden = false;
-      });
-    } else {
-      previewShell.classList.add('is-pseudo-fullscreen');
-      exitBtn.hidden = false;
-    }
-  }
-
-  document.addEventListener('fullscreenchange', () => {
-    $('btn-exit-fullscreen').hidden = !document.fullscreenElement;
-  });
-
-  // Импорт JSON с диалогом diff и отдельной защитой locked-сцен
+  // Импорт JSON / ZIP с diff и защитой locked-сцен (совместим с b20d10d)
   async function handleJsonFile(file) {
     if (!file) return;
-    const zip=/\.zip$/i.test(file.name);
+    const zip = /\.zip$/i.test(file.name);
     if (!zip && file.size > 5 * 1024 * 1024) {
       return showToast('Размер файла превышает 5 МБ', true);
     }
     try {
-      const packed=zip?await ThsFiles.unpack(file):null;
-      const parsed=packed?packed.project:JSON.parse(await file.text());
+      const packed = zip ? await window.ThsFiles.unpack(file) : null;
+      const parsed = packed ? packed.project : JSON.parse(await file.text());
       const projectPayload = parsed?.project && parsed?.type === 'ths-ai-task' ? parsed.project : parsed;
       const report = Studio.inspectImport(projectPayload);
 
-      report.media=packed?.media;
+      report.media = packed?.media;
       uiState.pendingImport = report;
       const summary = $('import-summary');
       summary.replaceChildren();
       const lines = [
         `Версия файла: v${report.sourceVersion}${report.migrated ? ' (автомиграция в v2)' : ''}`,
         `Сцен в файле: ${report.totalNew}`,
-        `Добавлено: ${report.added} · Изменено: ${report.modified} · Удалено: ${report.removed} · Сменили позицию: ${report.moved} · Медиа: ${report.media?.length||0}`
+        `Добавлено: ${report.added} · Изменено: ${report.modified} · Удалено: ${report.removed} · Сменили позицию: ${report.moved || 0} · Медиа: ${report.media?.length || 0}`
       ];
       lines.forEach((line) => {
         const div = document.createElement('div');
@@ -622,7 +971,7 @@
         summary.append(div);
       });
 
-      const hasLocked = report.lockedTouched.length > 0 || (report.media && Studio.getState().project.scenes.some(sc=>sc.locked));
+      const hasLocked = report.lockedTouched.length > 0 || Boolean(report.media && Studio.getState().project.scenes.some((sc) => sc.locked));
       $('import-locked-box').hidden = !hasLocked;
       $('import-confirm-locked').checked = false;
       const ul = $('import-locked-list');
@@ -632,9 +981,10 @@
         li.textContent = `Сцена #${item.index + 1} «${item.title}» — ${item.reason}`;
         ul.append(li);
       });
-
-      if(report.media && hasLocked && !report.lockedTouched.length){
-        const li=document.createElement('li');li.textContent='ZIP заменит медиатеку закреплённых сцен.';ul.append(li);
+      if (report.media && hasLocked && !report.lockedTouched.length) {
+        const li = document.createElement('li');
+        li.textContent = 'ZIP заменит медиатеку закреплённых сцен.';
+        ul.append(li);
       }
       $('import-dialog').showModal();
     } catch (err) {
@@ -642,7 +992,6 @@
     }
   }
 
-  // Локальная проверка качества сцен (AI Studio раздел 7)
   function runLocalQa() {
     const { project } = Studio.getState();
     const box = $('ai-qa-report');
@@ -653,27 +1002,16 @@
       notes.push({ ok: false, text: 'В проекте пока нет ни одной сцены.' });
     } else {
       project.scenes.forEach((sc, i) => {
-        if (!sc.title.trim() && !sc.caption.trim()) {
-          notes.push({ ok: false, text: `Сцена #${i + 1} пустая.` });
-        }
-        if ((sc.title.length + sc.caption.length) > 180) {
-          notes.push({ ok: false, text: `Сцена #${i + 1}: слишком длинный текст для экрана 9:16.` });
-        }
+        if (!sc.title.trim() && !sc.caption.trim()) notes.push({ ok: false, text: `Сцена #${i + 1} пустая.` });
+        if ((sc.title.length + sc.caption.length) > 180) notes.push({ ok: false, text: `Сцена #${i + 1}: слишком длинный текст для вертикального кадра.` });
         if (project.meta.category === 'ths-crypto') {
           const text = `${sc.title} ${sc.caption}`;
-          if (text.includes('—')) {
-            notes.push({ ok: false, text: `Сцена #${i + 1}: найдено длинное тире (по стандарту THS лучше дефис).` });
-          }
-          if (/100%\s*точност|гарантированн/i.test(text)) {
-            notes.push({ ok: false, text: `Сцена #${i + 1}: формулировка с обещанием гарантии/100% точности.` });
-          }
+          if (text.includes('—')) notes.push({ ok: false, text: `Сцена #${i + 1}: найдено длинное тире (по стандарту THS лучше дефис).` });
+          if (/100%\s*точност|гарантированн/i.test(text)) notes.push({ ok: false, text: `Сцена #${i + 1}: формулировка с обещанием гарантии/100% точности.` });
         }
       });
     }
-
-    if (!notes.length) {
-      notes.push({ ok: true, text: 'Базовая проверка пройдена: пустых и перегруженных сцен нет.' });
-    }
+    if (!notes.length) notes.push({ ok: true, text: 'Базовая проверка пройдена: пустых и перегруженных сцен нет.' });
     notes.forEach((n) => {
       const div = document.createElement('div');
       div.className = n.ok ? 'qa-ok' : 'qa-warn';
@@ -682,9 +1020,7 @@
     });
   }
 
-  // Привязка всех событий интерфейса
   function bindEvents() {
-    // Верхняя панель
     $('project-name').onchange = (e) => safeCall(() => Studio.setMeta({ name: e.target.value.trim() || 'Новый проект' }));
     $('project-category').onchange = (e) => safeCall(() => Studio.setMeta({ category: e.target.value }));
     $('project-fps').onchange = (e) => safeCall(() => Studio.setMeta({ fps: Number(e.target.value) }));
@@ -692,14 +1028,12 @@
 
     $('aspect-switcher').onclick = (e) => {
       const btn = e.target.closest('[data-aspect]');
-      if (!btn) return;
-      safeCall(() => Studio.setMeta({ aspect: btn.dataset.aspect }));
+      if (btn) safeCall(() => Studio.setMeta({ aspect: btn.dataset.aspect }));
     };
 
     $('brand-switcher').onclick = (e) => {
       const btn = e.target.closest('[data-brand-mode]');
-      if (!btn) return;
-      safeCall(() => Studio.setMeta({ brand: btn.dataset.brandMode }));
+      if (btn) safeCall(() => Studio.setMeta({ brand: btn.dataset.brandMode }));
     };
 
     $('btn-custom-logo').onclick = () => $('input-custom-logo').click();
@@ -711,6 +1045,26 @@
       uiState.customLogoUrl = URL.createObjectURL(f);
       renderPreview(Studio.getState());
       showToast('Свой логотип загружен на текущую сессию');
+    };
+
+    $('btn-projects').onclick = async () => {
+      await refreshStorageAndProjects();
+      $('projects-dialog').showModal();
+    };
+    $('btn-projects-close').onclick = () => $('projects-dialog').close();
+    $('btn-proj-open').onclick = () => { $('projects-dialog').close(); $('input-open-json').click(); };
+    $('btn-proj-new').onclick = () => { $('projects-dialog').close(); $('btn-new').click(); };
+    $('btn-proj-zip').onclick = () => {
+      $('projects-dialog').close();
+      stopPlayback();
+      Studio.export.start({ time: uiState.time });
+      setTimeout(() => $('make-zip')?.click(), 60);
+    };
+    $('btn-proj-json').onclick = () => {
+      $('projects-dialog').close();
+      stopPlayback();
+      Studio.export.start({ time: uiState.time });
+      setTimeout(() => $('make-json')?.click(), 60);
     };
 
     $('btn-undo').onclick = () => { stopPlayback(); safeCall(() => Studio.undo()); };
@@ -734,14 +1088,8 @@
       e.currentTarget.setAttribute('aria-pressed', String(active));
     };
 
-    $('btn-toggle-left').onclick = () => {
-      shell.classList.remove('workspace-max');
-      shell.classList.toggle('left-collapsed');
-    };
-    $('btn-toggle-right').onclick = () => {
-      shell.classList.remove('workspace-max');
-      shell.classList.toggle('right-collapsed');
-    };
+    $('btn-toggle-left').onclick = () => { shell.classList.remove('workspace-max'); shell.classList.toggle('left-collapsed'); };
+    $('btn-toggle-right').onclick = () => { shell.classList.remove('workspace-max'); shell.classList.toggle('right-collapsed'); };
 
     $('btn-ai-toggle').onclick = (e) => {
       shell.classList.remove('workspace-max', 'right-collapsed');
@@ -754,12 +1102,12 @@
 
     $('btn-new').onclick = () => {
       const { project } = Studio.getState();
-      if ((project.scenes.length||Studio.media.list().length||$('script-input').value) && !confirm('Создать новый пустой проект? Несохранённые правки могут быть потеряны.')) return;
+      if ((project.scenes.length || Studio.media.list().length || $('script-input').value) && !confirm('Создать новый пустой проект? Несохранённые правки могут быть потеряны.')) return;
       stopPlayback();
       uiState.time = 0;
-      $('script-input').value='';
-      if(uiState.customLogoUrl) URL.revokeObjectURL(uiState.customLogoUrl);
-      uiState.customLogoUrl=null;
+      $('script-input').value = '';
+      if (uiState.customLogoUrl) URL.revokeObjectURL(uiState.customLogoUrl);
+      uiState.customLogoUrl = null;
       safeCall(() => Studio.newProject({ category: $('project-category').value, brand: project.meta.brand }), 'Создан новый проект');
     };
 
@@ -771,15 +1119,13 @@
     };
 
     $('btn-save').onclick = $('btn-export').onclick = () => {
-      stopPlayback(); Studio.export.start({time:uiState.time});
+      stopPlayback();
+      setExportProgress(null);
+      Studio.export.start({ time: uiState.time });
     };
-    // Левая панель: вкладки и сценарий
-    document.querySelectorAll('[data-left-tab]').forEach((btn) => {
-      btn.onclick = () => switchLeftTab(btn.dataset.leftTab);
-    });
-    document.querySelectorAll('[data-right-tab]').forEach((btn) => {
-      btn.onclick = () => switchRightTab(btn.dataset.rightTab);
-    });
+
+    document.querySelectorAll('[data-left-tab]').forEach((btn) => { btn.onclick = () => switchLeftTab(btn.dataset.leftTab); });
+    document.querySelectorAll('[data-right-tab]').forEach((btn) => { btn.onclick = () => switchRightTab(btn.dataset.rightTab); });
 
     $('btn-load-preset').onclick = () => {
       const cat = $('project-category').value;
@@ -790,32 +1136,26 @@
 
     $('btn-add-text').onclick = () => {
       const res = safeCall(() => Studio.addScenesFromText($('script-input').value), 'Сцены добавлены');
-      if (res) $('script-input').value = '';
+      if (res) {
+        $('script-input').value = '';
+        $('script-input').dispatchEvent(new Event('input'));
+      }
     };
     $('btn-add-blank').onclick = () => safeCall(() => Studio.addScene({ title: 'Новая сцена', caption: '', seconds: 5 }), 'Добавлена пустая сцена');
     $('btn-tl-add').onclick = () => safeCall(() => Studio.addScene({ title: 'Новая сцена', caption: '', seconds: 5 }), 'Добавлена пустая сцена');
 
-    // Медиабиблиотека
     $('btn-upload-media').onclick = () => $('input-media-file').click();
     $('input-media-file').onchange = async (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       for (const f of files) {
-        try {
-          await Studio.media.add(f);
-        } catch (err) {
-          showToast(err.message, true);
-        }
+        try { await Studio.media.add(f); } catch (err) { showToast(err.message, true); }
       }
       if (files.length) showToast(`Загружено файлов в проект: ${files.length}`);
     };
 
-    $('toggle-watermark').onchange = (e) => {
-      uiState.watermark = e.target.checked;
-      renderPreview(Studio.getState());
-    };
+    $('toggle-watermark').onchange = (e) => { uiState.watermark = e.target.checked; renderPreview(Studio.getState()); };
 
-    // Вставка скриншотов Ctrl+V
     window.addEventListener('paste', async (e) => {
       const items = Array.from(e.clipboardData?.items || []);
       const imgItem = items.find((i) => i.type.startsWith('image/'));
@@ -825,32 +1165,26 @@
       try {
         const added = await Studio.media.add(file);
         showToast(`Скриншот добавлен в Медиа (${added.name})`);
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      } catch (err) { showToast(err.message, true); }
     });
 
-    // Предпросмотр и транспорт
     $('preview-zoom').onchange = (e) => {
       const val = e.target.value;
       $('stage-frame').style.setProperty('--preview-scale', val === 'auto' ? '1' : val);
     };
     $('btn-fullscreen').onclick = toggleFullscreen;
-    document.getElementById('mobile-full').onclick = toggleFullscreen;
+    $('mobile-full').onclick = toggleFullscreen;
     $('btn-exit-fullscreen').onclick = toggleFullscreen;
+    $('preview-shell').addEventListener('pointermove', pokeFsHud);
+    $('preview-shell').addEventListener('click', pokeFsHud);
 
-    $('btn-play').onclick = () => (uiState.playing ? stopPlayback() : startPlayback());
+    $('btn-play').onclick = $('fs-play').onclick = () => (uiState.playing ? stopPlayback() : startPlayback());
     $('btn-loop').onclick = (e) => {
       uiState.loop = !uiState.loop;
       e.currentTarget.setAttribute('aria-pressed', String(uiState.loop));
     };
 
-    $('seek-bar').oninput = (e) => {
-      stopPlayback();
-      uiState.time = Number(e.target.value);
-      renderPreview(Studio.getState());
-    };
-
+    $('seek-bar').oninput = (e) => { stopPlayback(); uiState.time = Number(e.target.value); renderPreview(Studio.getState()); };
     $('btn-prev-scene').onclick = () => {
       stopPlayback();
       const { scenes } = Studio.getState().project;
@@ -861,7 +1195,6 @@
       uiState.time = Studio.getSceneStart(scenes, target.id);
       renderPreview(Studio.getState());
     };
-
     $('btn-next-scene').onclick = () => {
       stopPlayback();
       const { scenes } = Studio.getState().project;
@@ -873,11 +1206,9 @@
       renderPreview(Studio.getState());
     };
 
-    // Инспектор сцены
     const updateSelected = (patch) => {
       const sel = Studio.getState().selectedId;
-      if (!sel) return;
-      safeCall(() => Studio.updateScene(sel, patch));
+      if (sel) safeCall(() => Studio.updateScene(sel, patch));
     };
 
     $('inp-title').onchange = (e) => updateSelected({ title: e.target.value });
@@ -898,19 +1229,11 @@
     $('inp-transition-dur').onchange = (e) => updateSelected({ transitionDuration: Number(e.target.value) });
     $('inp-animation').onchange = (e) => updateSelected({ animation: e.target.value });
     $('inp-bg-media').onchange = (e) => updateSelected({ style: { bgMediaId: e.target.value || null } });
-    $('inp-bg-dim').oninput = (e) => {
-      $('bg-dim-value').textContent = `${Math.round(Number(e.target.value) * 100)}%`;
-    };
+    $('inp-bg-dim').oninput = (e) => { $('bg-dim-value').textContent = `${Math.round(Number(e.target.value) * 100)}%`; };
     $('inp-bg-dim').onchange = (e) => updateSelected({ style: { bgDim: Number(e.target.value) } });
 
-    $('btn-scene-lock').onclick = () => {
-      const sel = Studio.getState().selectedId;
-      if (sel) safeCall(() => Studio.toggleLock(sel));
-    };
-    $('btn-scene-dup').onclick = () => {
-      const sel = Studio.getState().selectedId;
-      if (sel) safeCall(() => Studio.duplicateScene(sel), 'Сцена продублирована');
-    };
+    $('btn-scene-lock').onclick = () => { const sel = Studio.getState().selectedId; if (sel) safeCall(() => Studio.toggleLock(sel)); };
+    $('btn-scene-dup').onclick = () => { const sel = Studio.getState().selectedId; if (sel) safeCall(() => Studio.duplicateScene(sel), 'Сцена продублирована'); };
     $('btn-scene-left').onclick = () => {
       const { project, selectedId } = Studio.getState();
       const idx = project.scenes.findIndex((s) => s.id === selectedId);
@@ -921,12 +1244,8 @@
       const idx = project.scenes.findIndex((s) => s.id === selectedId);
       if (idx >= 0 && idx < project.scenes.length - 1) safeCall(() => Studio.moveScene(selectedId, idx + 1));
     };
-    $('btn-scene-del').onclick = () => {
-      const sel = Studio.getState().selectedId;
-      if (sel) safeCall(() => Studio.removeScene(sel), 'Сцена удалена');
-    };
+    $('btn-scene-del').onclick = () => { const sel = Studio.getState().selectedId; if (sel) safeCall(() => Studio.removeScene(sel), 'Сцена удалена'); };
 
-    // Таймлайн
     $('timeline-zoom').oninput = (e) => {
       uiState.pxPerSec = Number(e.target.value);
       renderTimeline(Studio.getState());
@@ -936,17 +1255,20 @@
     $('btn-tl-tracks').onclick = (e) => {
       const expanded = e.currentTarget.getAttribute('aria-expanded') === 'true';
       e.currentTarget.setAttribute('aria-expanded', String(!expanded));
-      document.querySelectorAll('[data-future-track]').forEach((row) => {
-        row.hidden = expanded;
-      });
+      document.querySelectorAll('[data-future-track]').forEach((row) => { row.hidden = expanded; });
+    };
+
+    $('btn-tl-mixer').onclick = (e) => {
+      const expanded = e.currentTarget.getAttribute('aria-expanded') === 'true';
+      e.currentTarget.setAttribute('aria-expanded', String(!expanded));
+      $('audio-mixer-drawer').hidden = expanded;
     };
 
     $('timeline-ruler').onpointerdown = (e) => {
       stopPlayback();
       const rect = e.currentTarget.getBoundingClientRect();
       const seekAt = (clientX) => {
-        const x = Math.max(0, clientX - rect.left);
-        uiState.time = x / uiState.pxPerSec;
+        uiState.time = Math.max(0, clientX - rect.left) / uiState.pxPerSec;
         renderPreview(Studio.getState());
       };
       seekAt(e.clientX);
@@ -960,7 +1282,6 @@
       e.currentTarget.addEventListener('pointerup', onUp);
     };
 
-    // AI Studio (обмен JSON-заданиями без API)
     $('btn-run-qa').onclick = runLocalQa;
     $('btn-ai-export').onclick = () => {
       const { project } = Studio.getState();
@@ -978,16 +1299,19 @@
         },
         project
       };
-      Studio.export.start({time:uiState.time});
-      ThsFiles.offer(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),'THS-AI-'+Date.now()+'.json');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+      a.download = `THS-AI-Task-${Date.now()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      showToast('Файл задания для ИИ сохранён в JSON');
     };
     $('btn-ai-import').onclick = () => $('input-open-json').click();
 
-    // Подтверждение импорта
     $('btn-import-apply').onclick = () => {
       const report = uiState.pendingImport;
       if (!report) return;
-      const hasLocked = report.lockedTouched.length > 0 || (report.media && Studio.getState().project.scenes.some(sc=>sc.locked));
+      const hasLocked = report.lockedTouched.length > 0 || Boolean(report.media && Studio.getState().project.scenes.some((sc) => sc.locked));
       const confirmLocked = $('import-confirm-locked').checked;
       if (hasLocked && !confirmLocked) {
         showToast('Подтвердите изменение закреплённых сцен флажком', true);
@@ -995,8 +1319,9 @@
       }
       safeCall(() => {
         Studio.applyImport(report.normalizedProject, {
-          media: report.media, hasLockedChanges: hasLocked,
-          confirmLockedOverwrite: confirmLocked
+          hasLockedChanges: hasLocked,
+          confirmLockedOverwrite: confirmLocked,
+          media: report.media
         });
         uiState.pendingImport = null;
         uiState.time = 0;
@@ -1004,12 +1329,10 @@
       }, 'Проект успешно импортирован');
     };
 
-    // Мобильная навигация
     document.querySelectorAll('[data-mobile-target]').forEach((btn) => {
       btn.onclick = () => setMobileTab(btn.dataset.mobileTarget);
     });
 
-    // Горячие клавиши
     window.addEventListener('keydown', (e) => {
       const tag = document.activeElement?.tagName;
       const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
@@ -1056,20 +1379,30 @@
     if (target === 'scenes') switchLeftTab('script');
     if (target === 'media') switchLeftTab('media');
     if (target === 'inspector') switchRightTab('inspector');
+    if (target === 'subtitles') switchRightTab('subtitles');
     if (target === 'ai') switchRightTab('ai');
   }
 
-  // Инициализация
+  // Инициализация (сохранена логика ThsStorage из b20d10d)
   initTemplateGallery();
   initResizers();
   bindEvents();
+  initPwaAndSw();
+  initVirtualKeyboard();
+  initExportProgressObserver();
   Studio.subscribe(renderAll);
   renderAll(Studio.getState());
-  shell.inert=true;
-  const warn=message=>{
-    const banner=document.createElement('div');
-    banner.className='storage-alert';banner.textContent='Автосохранение отключено. '+message;
-    shell.prepend(banner);
-  };
-  ThsStorage(Studio,warn).catch(()=>warn('Скачайте ZIP перед выходом.')).finally(()=>shell.inert=false);
+
+  if (typeof window.ThsStorage === 'function') {
+    shell.inert = true;
+    const warn = (message) => {
+      const banner = document.createElement('div');
+      banner.className = 'storage-alert';
+      banner.textContent = 'Автосохранение отключено. ' + message;
+      shell.prepend(banner);
+    };
+    window.ThsStorage(Studio, warn)
+      .catch(() => warn('Скачайте ZIP перед выходом.'))
+      .finally(() => { shell.inert = false; });
+  }
 })();

@@ -1,0 +1,114 @@
+/**
+ * THS Mini Studio v0.4 — Service Worker
+ * СТРОГОЕ ОГРАНИЧЕНИЕ ОБЛАСТИ:
+ * - Работает только внутри scope регистрации (например, /THS-Mini-Studio/).
+ * - Управляет ТОЛЬКО кэшами с префиксом "ths-mini-studio-app-".
+ * - НЕ затрагивает кэши RADAR LITE, ARGUS PRO и других приложений на том же домене.
+ * - НЕ затрагивает IndexedDB ("ths-mini-studio") и пользовательские проекты.
+ */
+'use strict';
+
+const CACHE_PREFIX = 'ths-mini-studio-app-';
+const CACHE_VERSION = 'v0.4.0';
+const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
+
+const APP_SHELL = [
+  './',
+  './index.html',
+  './styles.css?v=0.4',
+  './ui.js?v=0.4',
+  './core.js?v=0.3',
+  './storage.js?v=0.3',
+  './files.js?v=0.3',
+  './mov.js?v=0.3',
+  './export.js?v=0.3',
+  './fflate.js',
+  './manifest.json',
+  './assets/ths-shield.png',
+  './assets/icon-192.png',
+  './assets/icon-512.png'
+];
+
+function isInsideStudioScope(url) {
+  if (url.origin !== self.location.origin) return false;
+  const scopePath = new URL(self.registration.scope).pathname;
+  return url.pathname.startsWith(scopePath);
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then(async (cache) => {
+      // Кэшируем файлы по одному, чтобы отсутствие опционального файла не сорвало установку
+      await Promise.allSettled(
+        APP_SHELL.map((asset) =>
+          cache.add(new Request(asset, { cache: 'reload' })).catch(() => {})
+        )
+      );
+    })
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      )
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+  if (!isInsideStudioScope(url)) return;
+
+  const isAsset = /\.(png|jpg|jpeg|webp|svg|ico)$/i.test(url.pathname);
+
+  if (isAsset) {
+    // Cache-first для статических иконок и щита THS
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((resp) => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return resp;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-first для HTML/JS/CSS: свежая версия при наличии сети и надёжный офлайн-фолбэк
+  event.respondWith(
+    fetch(request)
+      .then((resp) => {
+        if (resp && resp.ok) {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return resp;
+      })
+      .catch(async () => {
+        const exact = await caches.match(request);
+        if (exact) return exact;
+        if (request.mode === 'navigate') {
+          return (await caches.match('./index.html')) || (await caches.match('./'));
+        }
+        return new Response('Офлайн: ресурс не найден в кэше студии', { status: 503 });
+      })
+  );
+});
