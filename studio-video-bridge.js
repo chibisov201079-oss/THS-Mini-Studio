@@ -14,12 +14,12 @@
   let timeline=freeze(V.empty()),layout=V.layout(timeline),revision=0,timelineRevision=0;
   let selectedClipId=null,playheadMs=0,status='idle',undo=[],redo=[],gesture=null;
   let listeners=new Set(),frameReq=0,frameAbort=null,playRun=0,raf=null,disposed=false,exportAbort=null,jobId=0;
-  const imports=new Map();
+  const imports=new Map();let importGeneration=0;
   const state=()=>Object.freeze({revision,timelineRevision,timeline,selectedClipId,playheadMs,layout,status,canUndo:undo.length>0,canRedo:redo.length>0});
   function emit(event){for(const fn of [...listeners])try{fn(event)}catch(e){console.error(e)}}
   function publish(){revision++;emit({type:'state',state:state()});return state()}
   function report(operation,e){emit({type:'error',operation,code:e?.name==='AbortError'?'ABORTED':'FAILED',message:e?.message||String(e)})}
-  function available(){if(disposed)throw Error('Редактор закрыт');if(status==='exporting')throw Error('Экспорт выполняется')}
+  function available(){if(disposed)throw Error('Редактор закрыт');if(status==='exporting')throw Error('Экспорт выполняется');if(status==='loading')throw Error('Проект загружается')}
   function remember(t){undo.push(t);if(undo.length>historyLimit)undo.shift();redo=[]}
   function invalidateFrame(){frameAbort?.abort();frameAbort=null;frameReq++}
   function stopPlayback(){
@@ -84,8 +84,8 @@
    }catch(e){report(cmd?.type||'dispatch',e);return state()}
   }
   async function importMedia(file,options={}){
-   available();const m=await media.importMedia(file,options);
-   if(disposed||options.signal?.aborted){media.remove?.(m?.mediaId);throw abortError()}
+   available();const generation=importGeneration,m=await media.importMedia(file,options);
+   if(disposed||generation!==importGeneration||options.signal?.aborted){media.remove?.(m?.mediaId);throw abortError()}
    if(!m||typeof m.mediaId!=='string'||imports.has(m.mediaId)||!['image','video'].includes(m.kind)||
       !(m.width>0&&m.height>0)|| (m.kind==='image'?m.durationMs!==null:!Number.isSafeInteger(m.durationMs)||m.durationMs<V.LIMITS.MIN_CLIP_MS)){
     if(m&&!imports.has(m.mediaId))media.remove?.(m.mediaId);throw Error('Некорректные метаданные');
@@ -125,9 +125,32 @@
     if(!disposed){status='idle';publish();void frameAt(playheadMs)}
    }
   }
+  function snapshotProject(){
+   return {version:1,timeline,selectedClipId,playheadMs,media:media.files(timeline.clips.map(c=>c.mediaId))};
+  }
+  async function restoreProject(data,{signal}={}){
+   available();if(signal?.aborted)throw abortError();
+   if(data?.version!==1||!Array.isArray(data.media))throw Error('Неверная версия монтажа');
+   const next=freeze(V.normalize(data.timeline)),nextLayout=V.layout(next),needed=new Set(next.clips.map(c=>c.mediaId)),metadata=new Map();
+   for(const x of data.media){
+    if(!x||typeof x.mediaId!=='string'||metadata.has(x.mediaId)||!needed.has(x.mediaId))throw Error('Неверный список исходников');
+    metadata.set(x.mediaId,x);
+   }
+   for(const c of next.clips){const x=metadata.get(c.mediaId);if(!x||x.kind!==c.kind||x.durationMs!==c.sourceDurationMs)throw Error('Исходник не соответствует клипу')}
+   stopPlayback();importGeneration++;status='loading';publish();let staged;
+   try{
+    staged=await media.prepareRestore(data.media,{signal});if(disposed||signal?.aborted)throw abortError();
+    staged.commit();imports.clear();for(const meta of staged.metadata)imports.set(meta.mediaId,Object.freeze({...meta}));
+    timeline=next;layout=nextLayout;timelineRevision++;undo=[];redo=[];gesture=null;
+    selectedClipId=next.clips.some(c=>c.id===data.selectedClipId)?data.selectedClipId:null;
+    playheadMs=Number.isSafeInteger(data.playheadMs)?Math.min(nextLayout.durationMs,Math.max(0,data.playheadMs)):0;
+    status='seeking';publish();void frameAt(playheadMs);return staged.metadata;
+   }catch(e){if(!disposed){status='idle';publish();void frameAt(playheadMs)}throw e}
+   finally{staged?.dispose()}
+  }
   function dispose(){if(disposed)return;disposed=true;stopPlayback();exportAbort?.abort();renderer.dispose?.();media.dispose?.();imports.clear();listeners.clear()}
   return Object.freeze({getState:state,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)},dispatch,select,seek,play,pause,
-   importMedia,exportCapabilities:()=>exporter.capabilities(),exportVideo,attachCanvas(canvas){renderer.attach(canvas);void frameAt(playheadMs)},dispose});
+   importMedia,snapshotProject,restoreProject,exportCapabilities:()=>exporter.capabilities(),exportVideo,attachCanvas(canvas){renderer.attach(canvas);void frameAt(playheadMs)},dispose});
  }
  return Object.freeze({create});
 });
