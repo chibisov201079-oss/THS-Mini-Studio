@@ -1,0 +1,888 @@
+/* THS Mini Studio v0.6 — Touch Timeline UI Module (Gemini)
+ * Strict consumer of API-REQUIREMENTS-v0.6.md (StudioVideoBridge + ThsVideoTimeline).
+ * Zero CDN, zero external deps, Pointer Events touch trim & playhead scrubbing.
+ * Mount with: const ui = window.ThsTimelineUI.mount(containerEl, bridge, options);
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.ThsTimelineUI = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const TRANSITION_LABELS = Object.freeze({
+    'cut': 'Cut (без перехода)',
+    'dissolve': 'Растворение',
+    'dip-black': 'Затемнение',
+    'slide-left': 'Сдвиг'
+  });
+
+  const TRANSITION_SHORT = Object.freeze({
+    'cut': '|',
+    'dissolve': '◐',
+    'dip-black': '◑',
+    'slide-left': '⇄'
+  });
+
+  const DEFAULT_IMAGE_MS = 3000;
+
+  function fmtTime(ms) {
+    const s = Math.max(0, ms) / 1000;
+    const mins = Math.floor(s / 60);
+    const secs = (s % 60).toFixed(2).padStart(5, '0');
+    return `${String(mins).padStart(2, '0')}:${secs}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function mount(container, bridge, options = {}) {
+    if (!container) throw new Error('ThsTimelineUI: container is required');
+    if (!bridge || typeof bridge.getState !== 'function' || typeof bridge.dispatch !== 'function') {
+      throw new Error('ThsTimelineUI: valid StudioVideoBridge is required');
+    }
+
+    const timelineApi = options.timelineApi || rootGlobal().ThsVideoTimeline;
+    const LIMITS = timelineApi?.LIMITS || {
+      MIN_CLIP_MS: 100,
+      MAX_CLIPS: 100,
+      MAX_TRANSITION_MS: 2000,
+      DEFAULT_TRANSITION_MS: 400,
+      MAX_IMAGE_CLIP_MS: 600000
+    };
+    const TYPES = timelineApi?.TYPES || ['cut', 'dissolve', 'dip-black', 'slide-left'];
+
+    const uiState = {
+      pxPerSec: options.initialPxPerSec || 64,
+      aspect: options.initialAspect || '9:16',
+      mode: 'montage', // 'montage' | 'script'
+      frameStatus: 'ready', // 'ready' | 'loading' | 'error'
+      frameMessage: '',
+      exportJob: null,
+      lastExport: null,
+      mediaMeta: new Map(), // mediaId -> { name, kind, posterUrl }
+      dragPreviewClip: null // { id, inMs, outMs } during active handle drag
+    };
+
+    const posterUrls = new Map();
+    let toastTimer = null;
+    let exportAbort = null;
+    let uid = 1;
+    const nextClipId = () => `clip-${Date.now().toString(36)}-${uid++}`;
+
+    // Build DOM skeleton
+    container.innerHTML = `
+      <div class="ths-v06-shell">
+        <header class="ths-v06-topbar">
+          <div class="ths-v06-brand-group">
+            <div class="ths-v06-brand">
+              <span class="ths-v06-dot"></span>
+              <span>THS v0.6</span>
+            </div>
+            <div class="ths-v06-tabs" role="tablist">
+              <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
+              <button class="ths-v06-tab" data-tab="script" type="button">Сценарий v0.5</button>
+            </div>
+          </div>
+          <div class="ths-v06-top-actions">
+            <select class="ths-v06-select" data-el="aspect" aria-label="Формат кадра">
+              <option value="9:16" selected>9:16</option>
+              <option value="4:5">4:5</option>
+              <option value="1:1">1:1</option>
+              <option value="16:9">16:9</option>
+            </select>
+            <button class="ths-v06-btn ths-v06-icon" data-act="undo" type="button" title="Отменить">↶</button>
+            <button class="ths-v06-btn ths-v06-icon" data-act="redo" type="button" title="Повторить">↷</button>
+            <button class="ths-v06-btn" data-act="new-montage" type="button">Новый</button>
+            <button class="ths-v06-btn ths-v06-gold" data-act="open-export" type="button">Экспорт</button>
+          </div>
+        </header>
+
+        <main class="ths-v06-stage" data-view="montage">
+          <section class="ths-v06-preview-card">
+            <div class="ths-v06-hud" data-el="hud">
+              <span class="ths-v06-pill" data-el="hud-mode">Single</span>
+              <span class="ths-v06-pill ths-v06-pill-gain" data-el="hud-gain">Звук: —</span>
+            </div>
+            <div class="ths-v06-canvas-wrap" data-el="canvas-wrap">
+              <canvas class="ths-v06-canvas" data-el="canvas" width="360" height="640"></canvas>
+              <div class="ths-v06-frame-overlay" data-el="frame-overlay" hidden>Загрузка кадра…</div>
+            </div>
+            <div class="ths-v06-empty" data-el="empty" hidden>
+              <h2>Новый монтаж THS Mini Studio</h2>
+              <p>Добавьте видео или фото с устройства прямо на сенсорный таймлайн — без сценария и JSON.</p>
+              <div class="ths-v06-empty-actions">
+                <button class="ths-v06-btn ths-v06-gold" data-act="add-media" type="button">+ Добавить видео / фото</button>
+                ${options.onLoadDemo ? '<button class="ths-v06-btn" data-act="load-demo" type="button">Загрузить тестовые клипы</button>' : ''}
+              </div>
+            </div>
+          </section>
+
+          <section class="ths-v06-transport">
+            <div class="ths-v06-transport-group">
+              <button class="ths-v06-btn ths-v06-gold ths-v06-icon" data-act="play-toggle" type="button" title="Старт / Пауза">▶</button>
+              <button class="ths-v06-btn ths-v06-icon" data-act="to-start" type="button" title="В начало">⏮</button>
+              <div class="ths-v06-timecode" data-el="timecode">00:00.00 <span>/ 00:00.00</span></div>
+            </div>
+            <div class="ths-v06-transport-group">
+              <button class="ths-v06-btn ths-v06-icon" data-act="zoom-out" type="button" title="Уменьшить">−</button>
+              <button class="ths-v06-btn ths-v06-icon" data-act="zoom-in" type="button" title="Увеличить">+</button>
+              <button class="ths-v06-btn" data-act="add-media" type="button">+ Медиа</button>
+              <input data-el="file-input" type="file" accept="video/*,image/*" multiple hidden>
+            </div>
+          </section>
+
+          <section class="ths-v06-timeline-card">
+            <div class="ths-v06-timeline-scroll" data-el="timeline-scroll">
+              <div class="ths-v06-timeline-canvas" data-el="timeline-canvas">
+                <div class="ths-v06-ruler" data-el="ruler"></div>
+                <div class="ths-v06-track" data-el="track"></div>
+                <div class="ths-v06-playhead" data-el="playhead">
+                  <div class="ths-v06-playhead-knob" data-el="playhead-knob">▼</div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="ths-v06-action-bar">
+            <button class="ths-v06-btn" data-act="split" type="button">✂ Разделить</button>
+            <button class="ths-v06-btn" data-act="trim" type="button">↔ Обрезать</button>
+            <button class="ths-v06-btn" data-act="insert-before" type="button">＋ До</button>
+            <button class="ths-v06-btn" data-act="insert-after" type="button">＋ После</button>
+            <button class="ths-v06-btn" data-act="move-left" type="button">← Влево</button>
+            <button class="ths-v06-btn" data-act="move-right" type="button">→ Вправо</button>
+            <button class="ths-v06-btn" data-act="audio" type="button">🔊 Звук</button>
+            <button class="ths-v06-btn ths-v06-danger" data-act="remove" type="button">✕ Удалить</button>
+          </section>
+        </main>
+
+        <section class="ths-v06-script-slot" data-view="script" hidden>
+          <h2>Режим «Сценарий» (v0.5)</h2>
+          <p>Действующий сценарный редактор v0.5 сохраняется без изменений и подключается в эту вкладку.</p>
+          <button class="ths-v06-btn ths-v06-gold" data-act="back-montage" type="button">Вернуться в «Монтаж»</button>
+        </section>
+      </div>
+
+      <div class="ths-v06-sheet-backdrop" data-el="sheet-backdrop" hidden>
+        <div class="ths-v06-sheet">
+          <div class="ths-v06-sheet-head">
+            <div class="ths-v06-sheet-title" data-el="sheet-title"></div>
+            <button class="ths-v06-btn ths-v06-icon" data-act="sheet-close" type="button">✕</button>
+          </div>
+          <div class="ths-v06-sheet-body" data-el="sheet-body"></div>
+        </div>
+      </div>
+
+      <div class="ths-v06-toast" data-el="toast" hidden></div>
+    `;
+
+    const q = (sel) => container.querySelector(sel);
+    const canvasEl = q('[data-el="canvas"]');
+    if (typeof bridge.attachCanvas === 'function') {
+      bridge.attachCanvas(canvasEl);
+    }
+
+    let pendingInsertMode = 'end'; // 'end' | 'before' | 'after'
+
+    function showToast(msg) {
+      const el = q('[data-el="toast"]');
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+    }
+
+    function openSheet(title, html) {
+      q('[data-el="sheet-title"]').textContent = title;
+      q('[data-el="sheet-body"]').innerHTML = html;
+      q('[data-el="sheet-backdrop"]').hidden = false;
+    }
+
+    function closeSheet() {
+      q('[data-el="sheet-backdrop"]').hidden = true;
+    }
+
+    function registerMediaMeta(media, fallbackName) {
+      if (!media || !media.mediaId) return;
+      if (posterUrls.has(media.mediaId)) {
+        URL.revokeObjectURL(posterUrls.get(media.mediaId));
+        posterUrls.delete(media.mediaId);
+      }
+      let posterUrl = null;
+      if (media.poster instanceof Blob) {
+        posterUrl = URL.createObjectURL(media.poster);
+        posterUrls.set(media.mediaId, posterUrl);
+      }
+      uiState.mediaMeta.set(media.mediaId, {
+        name: media.name || fallbackName || media.mediaId,
+        kind: media.kind,
+        posterUrl
+      });
+    }
+
+    function getSelectedLayoutItem(st) {
+      if (!st.selectedClipId) return null;
+      return st.layout.items.find(it => it.clip.id === st.selectedClipId) || null;
+    }
+
+    function computeSplitTarget(st) {
+      const item = getSelectedLayoutItem(st);
+      if (!item) return null;
+      const t = Math.round(st.playheadMs);
+      if (t < item.startMs || t >= item.endMs) return null;
+      const sourceMs = item.clip.inMs + (t - item.startMs);
+      if (sourceMs - item.clip.inMs < LIMITS.MIN_CLIP_MS || item.clip.outMs - sourceMs < LIMITS.MIN_CLIP_MS) {
+        return null;
+      }
+      return { id: item.clip.id, sourceMs };
+    }
+
+    function render(st) {
+      const clips = st.timeline.clips;
+      const isEmpty = clips.length === 0;
+
+      q('[data-el="empty"]').hidden = !isEmpty;
+      q('[data-el="canvas-wrap"]').hidden = isEmpty;
+      q('[data-el="hud"]').hidden = isEmpty;
+
+      // Frame status overlay
+      const overlay = q('[data-el="frame-overlay"]');
+      if (st.status === 'seeking' || uiState.frameStatus === 'loading') {
+        overlay.textContent = 'Загрузка кадра…';
+        overlay.hidden = false;
+      } else if (uiState.frameStatus === 'error') {
+        overlay.textContent = uiState.frameMessage || 'Ошибка декодирования кадра';
+        overlay.hidden = false;
+      } else {
+        overlay.hidden = true;
+      }
+
+      // HUD readout via cached layout
+      if (!isEmpty && timelineApi && typeof timelineApi.sampleLayoutAt === 'function') {
+        const sampleTime = st.layout.durationMs > 0
+          ? Math.min(Math.round(st.playheadMs), st.layout.durationMs - 1)
+          : 0;
+        const frame = timelineApi.sampleLayoutAt(st.layout, sampleTime);
+        if (frame.kind === 'single') {
+          const l = frame.layers[0];
+          q('[data-el="hud-mode"]').textContent = `${l.id} · ${(l.sourceMs / 1000).toFixed(2)}с`;
+          q('[data-el="hud-gain"]').textContent = `Звук: ${Math.round(l.gain * 100)}%`;
+        } else if (frame.kind === 'end') {
+          q('[data-el="hud-mode"]').textContent = 'Конец';
+          q('[data-el="hud-gain"]').textContent = 'Звук: 0%';
+        } else {
+          const pct = Math.round((frame.progress || 0) * 100);
+          q('[data-el="hud-mode"]').textContent = `${TRANSITION_LABELS[frame.kind] || frame.kind} ${pct}%`;
+          const gA = Math.round(frame.layers[0].gain * 100);
+          const gB = Math.round(frame.layers[1].gain * 100);
+          q('[data-el="hud-gain"]').textContent = `Микс: ${gA}% / ${gB}%`;
+        }
+      }
+
+      // Timeline geometry
+      const tlCanvas = q('[data-el="timeline-canvas"]');
+      const ruler = q('[data-el="ruler"]');
+      const track = q('[data-el="track"]');
+      const durMs = Math.max(st.layout.durationMs, 4000);
+      const widthPx = Math.max(320, Math.ceil((durMs / 1000) * uiState.pxPerSec) + 80);
+      tlCanvas.style.width = `${widthPx}px`;
+
+      // Ruler ticks
+      ruler.innerHTML = '';
+      const totalSec = Math.ceil(durMs / 1000) + 1;
+      for (let s = 0; s <= totalSec; s++) {
+        const tick = document.createElement('div');
+        tick.className = 'ths-v06-tick';
+        tick.style.left = `${s * uiState.pxPerSec}px`;
+        tick.textContent = `${s}s`;
+        ruler.appendChild(tick);
+      }
+
+      // Clips & Transition pills
+      track.innerHTML = '';
+      st.layout.items.forEach((item, idx) => {
+        const c = item.clip;
+        const meta = uiState.mediaMeta.get(c.mediaId);
+        const leftPx = (item.startMs / 1000) * uiState.pxPerSec;
+        const wPx = Math.max(38, ((item.endMs - item.startMs) / 1000) * uiState.pxPerSec);
+
+        const el = document.createElement('div');
+        el.className = `ths-v06-clip ${c.kind === 'image' ? 'kind-image' : ''} ${c.id === st.selectedClipId ? 'selected' : ''}`;
+        el.style.left = `${leftPx}px`;
+        el.style.width = `${wPx}px`;
+        el.dataset.clipId = c.id;
+
+        if (meta?.posterUrl) {
+          el.style.backgroundImage = `linear-gradient(rgba(15,23,42,0.72), rgba(15,23,42,0.86)), url("${meta.posterUrl}")`;
+          el.style.backgroundSize = 'cover';
+          el.style.backgroundPosition = 'center';
+        }
+
+        const lenSec = ((c.outMs - c.inMs) / 1000).toFixed(1);
+        const muteTag = c.kind === 'image' ? 'Фото' : (c.muted ? '🔇' : `🔊${Math.round(c.volume * 100)}%`);
+        const rangeLabel = c.kind === 'image'
+          ? `0.0–${lenSec}с`
+          : `${(c.inMs / 1000).toFixed(1)}–${(c.outMs / 1000).toFixed(1)}с`;
+
+        el.innerHTML = `
+          <div class="ths-v06-handle left" data-edge="in" title="Обрезать начало">‹</div>
+          <div class="ths-v06-clip-head">
+            <span class="ths-v06-clip-title">${escapeHtml(meta?.name || c.id)}</span>
+            <span class="ths-v06-clip-badge">${lenSec}с</span>
+          </div>
+          <div class="ths-v06-clip-meta">
+            <span>${rangeLabel}</span>
+            <span>${muteTag}</span>
+          </div>
+          <div class="ths-v06-handle right" data-edge="out" title="Обрезать конец">›</div>
+        `;
+
+        el.addEventListener('pointerdown', (e) => {
+          if (e.target.classList.contains('ths-v06-handle')) return;
+          bridge.select(c.id);
+        });
+
+        el.querySelectorAll('.ths-v06-handle').forEach(handle => {
+          handle.addEventListener('pointerdown', (e) => startTrimDrag(e, c, handle.dataset.edge));
+        });
+
+        track.appendChild(el);
+
+        // Transition pill (never before index 0)
+        if (idx > 0) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          const isCut = c.transition.type === 'cut';
+          const clamped = !isCut && item.transitionDurationMs < c.transition.durationMs;
+          pill.className = `ths-v06-tr-pill ${isCut ? 'is-cut' : ''} ${clamped ? 'is-clamped' : ''}`;
+          const centerMs = item.startMs + item.transitionDurationMs / 2;
+          pill.style.left = `${(centerMs / 1000) * uiState.pxPerSec}px`;
+          pill.title = clamped
+            ? `Переход ограничен: запрос ${(c.transition.durationMs / 1000).toFixed(2)}с → факт ${(item.transitionDurationMs / 1000).toFixed(2)}с`
+            : 'Настроить переход';
+          pill.textContent = isCut
+            ? '|'
+            : `${TRANSITION_SHORT[c.transition.type]} ${(item.transitionDurationMs / 1000).toFixed(1)}с`;
+          pill.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openTransitionSheet(c.id);
+          });
+          track.appendChild(pill);
+        }
+      });
+
+      // Playhead & timecode
+      q('[data-el="playhead"]').style.left = `${(st.playheadMs / 1000) * uiState.pxPerSec}px`;
+      q('[data-el="timecode"]').innerHTML = `${fmtTime(st.playheadMs)} <span>/ ${fmtTime(st.layout.durationMs)}</span>`;
+
+      // Controls enable/disable
+      const selItem = getSelectedLayoutItem(st);
+      const selIdx = selItem ? clips.findIndex(c => c.id === selItem.clip.id) : -1;
+      q('[data-act="undo"]').disabled = !st.canUndo;
+      q('[data-act="redo"]').disabled = !st.canRedo;
+      q('[data-act="play-toggle"]').textContent = st.status === 'playing' ? '⏸' : '▶';
+      q('[data-act="play-toggle"]').disabled = st.layout.durationMs === 0;
+      q('[data-act="split"]').disabled = !computeSplitTarget(st);
+      q('[data-act="trim"]').disabled = !selItem;
+      q('[data-act="move-left"]').disabled = selIdx <= 0;
+      q('[data-act="move-right"]').disabled = selIdx < 0 || selIdx >= clips.length - 1;
+      q('[data-act="audio"]').disabled = !selItem;
+      q('[data-act="remove"]').disabled = !selItem;
+    }
+
+    function startTrimDrag(e, clip, edge) {
+      e.stopPropagation();
+      e.preventDefault();
+      bridge.pause();
+      const startX = e.clientX;
+      const origIn = clip.inMs;
+      const origOut = clip.outMs;
+      const maxOut = clip.kind === 'image' ? origIn + LIMITS.MAX_IMAGE_CLIP_MS : clip.sourceDurationMs;
+      let lastIn = origIn;
+      let lastOut = origOut;
+      const target = e.currentTarget;
+      try { target.setPointerCapture(e.pointerId); } catch (_) {}
+
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        const deltaMs = Math.round((dx / uiState.pxPerSec) * 1000);
+        let nextIn = origIn;
+        let nextOut = origOut;
+        if (edge === 'in') {
+          const minIn = clip.kind === 'image' ? Math.max(0, origOut - LIMITS.MAX_IMAGE_CLIP_MS) : 0;
+          nextIn = Math.max(minIn, Math.min(origOut - LIMITS.MIN_CLIP_MS, origIn + deltaMs));
+        } else {
+          nextOut = Math.max(origIn + LIMITS.MIN_CLIP_MS, Math.min(maxOut, origOut + deltaMs));
+        }
+        if (nextIn !== lastIn || nextOut !== lastOut) {
+          lastIn = nextIn;
+          lastOut = nextOut;
+          bridge.dispatch({ type: 'trim', id: clip.id, inMs: nextIn, outMs: nextOut, commit: false });
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        if (lastIn !== origIn || lastOut !== origOut) {
+          bridge.dispatch({ type: 'trim', id: clip.id, inMs: lastIn, outMs: lastOut, commit: true });
+          showToast(`Обрезка: ${(lastIn / 1000).toFixed(2)}с – ${(lastOut / 1000).toFixed(2)}с`);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    }
+
+    function scrubFromClientX(clientX) {
+      const st = bridge.getState();
+      const rect = q('[data-el="timeline-canvas"]').getBoundingClientRect();
+      const x = Math.max(0, clientX - rect.left);
+      const ms = Math.max(0, Math.min(st.layout.durationMs, Math.round((x / uiState.pxPerSec) * 1000)));
+      bridge.seek(ms);
+    }
+
+    ['[data-el="ruler"]', '[data-el="playhead-knob"]'].forEach(sel => {
+      q(sel).addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        bridge.pause();
+        scrubFromClientX(e.clientX);
+        const onMove = (ev) => scrubFromClientX(ev.clientX);
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    });
+
+    function openTransitionSheet(clipId) {
+      const st = bridge.getState();
+      const item = st.layout.items.find(x => x.clip.id === clipId);
+      if (!item) return;
+      let curType = item.clip.transition.type;
+      let curDur = curType === 'cut' ? LIMITS.DEFAULT_TRANSITION_MS : item.clip.transition.durationMs;
+      const clampedInfo = (curType !== 'cut' && item.transitionDurationMs < item.clip.transition.durationMs)
+        ? `Запрошено ${(item.clip.transition.durationMs / 1000).toFixed(2)}с → фактическое перекрытие ${(item.transitionDurationMs / 1000).toFixed(2)}с (ограничено половиной длины соседнего клипа).`
+        : `По умолчанию ${(LIMITS.DEFAULT_TRANSITION_MS / 1000).toFixed(2)}с. Фактическое перекрытие не превышает половину каждого соседнего клипа.`;
+
+      openSheet('Переход между клипами', `
+        <div class="ths-v06-pill-grid" data-el="tr-types">
+          ${TYPES.map(t => `
+            <button type="button" class="ths-v06-choice ${t === curType ? 'active' : ''}" data-type="${t}">
+              ${TRANSITION_LABELS[t] || t}
+            </button>
+          `).join('')}
+        </div>
+        <div class="ths-v06-field-row">
+          <label>Длительность</label>
+          <input type="range" data-el="tr-dur" min="${LIMITS.MIN_CLIP_MS}" max="${LIMITS.MAX_TRANSITION_MS}" step="50" value="${curDur}" ${curType === 'cut' ? 'disabled' : ''}>
+          <span data-el="tr-dur-val" class="ths-v06-mono">${(curDur / 1000).toFixed(2)}с</span>
+        </div>
+        <div class="ths-v06-info">${clampedInfo}</div>
+        <button type="button" class="ths-v06-btn ths-v06-gold" data-act="tr-apply">Применить переход</button>
+      `);
+
+      const durInput = q('[data-el="tr-dur"]');
+      const durVal = q('[data-el="tr-dur-val"]');
+      container.querySelectorAll('[data-el="tr-types"] .ths-v06-choice').forEach(btn => {
+        btn.addEventListener('click', () => {
+          curType = btn.dataset.type;
+          container.querySelectorAll('[data-el="tr-types"] .ths-v06-choice').forEach(b => b.classList.toggle('active', b === btn));
+          durInput.disabled = curType === 'cut';
+        });
+      });
+      durInput.addEventListener('input', () => {
+        curDur = Number(durInput.value);
+        durVal.textContent = `${(curDur / 1000).toFixed(2)}с`;
+      });
+      q('[data-act="tr-apply"]').addEventListener('click', () => {
+        const dur = curType === 'cut' ? 0 : curDur;
+        bridge.dispatch({ type: 'transition', id: clipId, transitionType: curType, durationMs: dur });
+        closeSheet();
+        showToast(`Переход: ${TRANSITION_LABELS[curType]}${dur ? ` ${(dur / 1000).toFixed(2)}с` : ''}`);
+      });
+    }
+
+    function openTrimSheet() {
+      const st = bridge.getState();
+      const item = getSelectedLayoutItem(st);
+      if (!item) return;
+      const c = item.clip;
+      const maxSec = c.kind === 'image'
+        ? ((c.inMs + LIMITS.MAX_IMAGE_CLIP_MS) / 1000).toFixed(2)
+        : (c.sourceDurationMs / 1000).toFixed(2);
+      const srcInfo = c.kind === 'image'
+        ? `Фото · виртуальный диапазон до ${(LIMITS.MAX_IMAGE_CLIP_MS / 1000).toFixed(0)}с`
+        : `Исходное видео: ${(c.sourceDurationMs / 1000).toFixed(2)}с`;
+
+      openSheet(`Точная обрезка (${c.id})`, `
+        <div class="ths-v06-field-row">
+          <label>Начало (сек)</label>
+          <input type="number" data-el="trim-in" step="0.1" min="0" max="${maxSec}" value="${(c.inMs / 1000).toFixed(2)}">
+        </div>
+        <div class="ths-v06-field-row">
+          <label>Конец (сек)</label>
+          <input type="number" data-el="trim-out" step="0.1" min="0.1" max="${maxSec}" value="${(c.outMs / 1000).toFixed(2)}">
+        </div>
+        <div class="ths-v06-info">${srcInfo} · мин. сегмент ${(LIMITS.MIN_CLIP_MS / 1000).toFixed(2)}с</div>
+        <button type="button" class="ths-v06-btn ths-v06-gold" data-act="trim-apply">Применить обрезку</button>
+      `);
+
+      q('[data-act="trim-apply"]').addEventListener('click', () => {
+        const inMs = Math.round(Number(q('[data-el="trim-in"]').value) * 1000);
+        const outMs = Math.round(Number(q('[data-el="trim-out"]').value) * 1000);
+        try {
+          bridge.dispatch({ type: 'trim', id: c.id, inMs, outMs, commit: true });
+          closeSheet();
+          showToast('Обрезка применена');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
+
+    function openAudioSheet() {
+      const st = bridge.getState();
+      const item = getSelectedLayoutItem(st);
+      if (!item) return;
+      const c = item.clip;
+      const isImg = c.kind === 'image';
+      openSheet(`Звук клипа (${c.id})`, `
+        <div class="ths-v06-field-row">
+          <label>Громкость</label>
+          <input type="range" data-el="aud-vol" min="0" max="100" value="${Math.round(c.volume * 100)}" ${isImg ? 'disabled' : ''}>
+          <span data-el="aud-vol-val" class="ths-v06-mono">${Math.round(c.volume * 100)}%</span>
+        </div>
+        <div class="ths-v06-field-row">
+          <label>Без звука (Mute)</label>
+          <input type="checkbox" data-el="aud-mute" ${c.muted ? 'checked' : ''} ${isImg ? 'disabled' : ''}>
+        </div>
+        ${isImg ? '<div class="ths-v06-info">По контракту v0.6 фото на таймлайне принудительно без звука.</div>' : ''}
+        <button type="button" class="ths-v06-btn ths-v06-gold" data-act="aud-apply" ${isImg ? 'disabled' : ''}>Сохранить звук</button>
+      `);
+
+      const vol = q('[data-el="aud-vol"]');
+      const volVal = q('[data-el="aud-vol-val"]');
+      vol.addEventListener('input', () => { volVal.textContent = `${vol.value}%`; });
+      q('[data-act="aud-apply"]').addEventListener('click', () => {
+        const v = Number(vol.value) / 100;
+        const m = q('[data-el="aud-mute"]').checked;
+        bridge.dispatch({ type: 'audio', id: c.id, volume: v, muted: m });
+        closeSheet();
+        showToast(m ? 'Звук клипа выключен' : `Громкость: ${Math.round(v * 100)}%`);
+      });
+    }
+
+    function openExportSheet() {
+      const st = bridge.getState();
+      const caps = bridge.exportCapabilities();
+      let resolution = '1080p';
+      let fps = 30;
+      const formatLabel = caps.mp4Supported
+        ? 'MP4 (H.264 + AAC)'
+        : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
+
+      openSheet('Экспорт видео (v0.6)', `
+        <div class="ths-v06-pill-grid" data-el="exp-res">
+          <button type="button" class="ths-v06-choice" data-res="720p">720p (быстрее)</button>
+          <button type="button" class="ths-v06-choice active" data-res="1080p">1080p (Full HD)</button>
+        </div>
+        <div class="ths-v06-info">
+          <div>Формат: <strong>${uiState.aspect}</strong> · Длина: <strong>${fmtTime(st.layout.durationMs)}</strong></div>
+          <div style="margin-top:4px;">Кодек: <strong>${formatLabel}</strong></div>
+          <div data-el="exp-progress-line" style="margin-top:6px;color:var(--gold-light);" hidden></div>
+        </div>
+        <div class="ths-v06-field-row">
+          <button type="button" class="ths-v06-btn ths-v06-gold" data-act="exp-start" style="flex:1;" ${!caps.preferredMime || st.layout.durationMs === 0 ? 'disabled' : ''}>
+            Собрать ${caps.mp4Supported ? 'MP4' : (caps.webmSupported ? 'WebM' : 'видео')}
+          </button>
+          <button type="button" class="ths-v06-btn" data-act="exp-cancel" hidden>Отмена</button>
+        </div>
+        <div class="ths-v06-field-row" data-el="exp-result-row" hidden>
+          <button type="button" class="ths-v06-btn ths-v06-gold" data-act="exp-download" style="flex:1;">Скачать файл</button>
+          <button type="button" class="ths-v06-btn" data-act="exp-share" ${!caps.shareSupported ? 'disabled' : ''}>Поделиться</button>
+        </div>
+      `);
+
+      container.querySelectorAll('[data-el="exp-res"] .ths-v06-choice').forEach(btn => {
+        btn.addEventListener('click', () => {
+          resolution = btn.dataset.res;
+          container.querySelectorAll('[data-el="exp-res"] .ths-v06-choice').forEach(b => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      q('[data-act="exp-start"]').addEventListener('click', async () => {
+        const startBtn = q('[data-act="exp-start"]');
+        const cancelBtn = q('[data-act="exp-cancel"]');
+        const progLine = q('[data-el="exp-progress-line"]');
+        const resRow = q('[data-el="exp-result-row"]');
+        exportAbort = new AbortController();
+        startBtn.disabled = true;
+        cancelBtn.hidden = false;
+        resRow.hidden = true;
+        progLine.hidden = false;
+        progLine.textContent = 'Подготовка экспорта…';
+
+        try {
+          const result = await bridge.exportVideo({
+            resolution,
+            aspect: uiState.aspect,
+            fps,
+            mime: caps.preferredMime || undefined,
+            signal: exportAbort.signal
+          });
+          if (!result || !result.blob || result.blob.size === 0) {
+            throw new Error('Экспорт вернул пустой файл');
+          }
+          uiState.lastExport = result;
+          progLine.textContent = `Готово: ${result.filename} (${(result.blob.size / (1024 * 1024)).toFixed(2)} МБ)`;
+          resRow.hidden = false;
+        } catch (err) {
+          progLine.textContent = err?.name === 'AbortError' ? 'Экспорт отменён' : (err?.message || 'Ошибка экспорта');
+        } finally {
+          startBtn.disabled = false;
+          cancelBtn.hidden = true;
+          exportAbort = null;
+        }
+      });
+
+      q('[data-act="exp-cancel"]').addEventListener('click', () => {
+        if (exportAbort) exportAbort.abort();
+      });
+
+      q('[data-act="exp-download"]').addEventListener('click', () => {
+        const res = uiState.lastExport;
+        if (!res?.blob) return;
+        const url = URL.createObjectURL(res.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename || 'ths-video.mp4';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      });
+
+      q('[data-act="exp-share"]').addEventListener('click', async () => {
+        const res = uiState.lastExport;
+        if (!res?.blob || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return;
+        try {
+          const file = new File([res.blob], res.filename || 'ths-video.mp4', { type: res.mime });
+          if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+            showToast('Браузер не поддерживает отправку этого файла');
+            return;
+          }
+          await navigator.share({ files: [file], title: res.filename || 'THS Mini Studio' });
+        } catch (err) {
+          if (err?.name !== 'AbortError') showToast('Не удалось открыть меню «Поделиться»');
+        }
+      });
+    }
+
+    async function handleFileImport(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      const st = bridge.getState();
+      let insertIndex = st.timeline.clips.length;
+      const selIdx = st.timeline.clips.findIndex(c => c.id === st.selectedClipId);
+      if (pendingInsertMode === 'before' && selIdx >= 0) insertIndex = selIdx;
+      else if (pendingInsertMode === 'after' && selIdx >= 0) insertIndex = selIdx + 1;
+      pendingInsertMode = 'end';
+
+      for (const file of files) {
+        try {
+          const media = await bridge.importMedia(file);
+          registerMediaMeta(media, file.name);
+          const clipId = nextClipId();
+          const clip = media.kind === 'image'
+            ? {
+                id: clipId,
+                mediaId: media.mediaId,
+                kind: 'image',
+                sourceDurationMs: null,
+                inMs: 0,
+                outMs: DEFAULT_IMAGE_MS,
+                transition: { type: 'cut', durationMs: 0 },
+                volume: 0,
+                muted: true
+              }
+            : {
+                id: clipId,
+                mediaId: media.mediaId,
+                kind: 'video',
+                sourceDurationMs: media.durationMs,
+                inMs: 0,
+                outMs: media.durationMs,
+                transition: { type: 'cut', durationMs: 0 },
+                volume: 1,
+                muted: false
+              };
+          bridge.dispatch({ type: 'insert', clip, index: insertIndex });
+          bridge.select(clipId);
+          insertIndex++;
+          showToast(`Добавлено: ${file.name}`);
+        } catch (err) {
+          showToast(err?.message || `Не удалось добавить ${file.name}`);
+        }
+      }
+    }
+
+    // Event delegation
+    container.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-tab]');
+      if (tab) {
+        uiState.mode = tab.dataset.tab;
+        if (uiState.mode === 'script') bridge.pause();
+        container.querySelectorAll('[data-tab]').forEach(t => t.classList.toggle('active', t === tab));
+        q('[data-view="montage"]').hidden = uiState.mode !== 'montage';
+        q('[data-view="script"]').hidden = uiState.mode !== 'script';
+        return;
+      }
+
+      const btn = e.target.closest('[data-act]');
+      if (!btn || btn.disabled) return;
+      const act = btn.dataset.act;
+      const st = bridge.getState();
+
+      if (act === 'back-montage') {
+        q('[data-tab="montage"]').click();
+      } else if (act === 'sheet-close') {
+        closeSheet();
+      } else if (act === 'undo') {
+        bridge.pause();
+        bridge.dispatch({ type: 'undo' });
+      } else if (act === 'redo') {
+        bridge.pause();
+        bridge.dispatch({ type: 'redo' });
+      } else if (act === 'play-toggle') {
+        if (st.status === 'playing') bridge.pause();
+        else bridge.play();
+      } else if (act === 'to-start') {
+        bridge.pause();
+        bridge.seek(0);
+      } else if (act === 'zoom-in') {
+        uiState.pxPerSec = Math.min(180, uiState.pxPerSec + 20);
+        render(st);
+      } else if (act === 'zoom-out') {
+        uiState.pxPerSec = Math.max(28, uiState.pxPerSec - 20);
+        render(st);
+      } else if (act === 'add-media') {
+        pendingInsertMode = 'end';
+        q('[data-el="file-input"]').click();
+      } else if (act === 'insert-before') {
+        pendingInsertMode = 'before';
+        q('[data-el="file-input"]').click();
+      } else if (act === 'insert-after') {
+        pendingInsertMode = 'after';
+        q('[data-el="file-input"]').click();
+      } else if (act === 'load-demo' && typeof options.onLoadDemo === 'function') {
+        options.onLoadDemo();
+      } else if (act === 'new-montage') {
+        bridge.pause();
+        if (typeof options.onNewMontage === 'function') options.onNewMontage();
+        else {
+          for (const c of [...st.timeline.clips]) {
+            bridge.dispatch({ type: 'remove', id: c.id });
+          }
+        }
+        showToast('Создан новый монтаж');
+      } else if (act === 'split') {
+        const sp = computeSplitTarget(st);
+        if (!sp) return;
+        const newId = nextClipId();
+        bridge.dispatch({ type: 'split', id: sp.id, sourceMs: sp.sourceMs, newId });
+        bridge.select(newId);
+        showToast(`Разделено на ${(sp.sourceMs / 1000).toFixed(2)}с`);
+      } else if (act === 'trim') {
+        openTrimSheet();
+      } else if (act === 'audio') {
+        openAudioSheet();
+      } else if (act === 'move-left') {
+        const idx = st.timeline.clips.findIndex(c => c.id === st.selectedClipId);
+        if (idx > 0) bridge.dispatch({ type: 'move', id: st.selectedClipId, toIndex: idx - 1 });
+      } else if (act === 'move-right') {
+        const idx = st.timeline.clips.findIndex(c => c.id === st.selectedClipId);
+        if (idx >= 0 && idx < st.timeline.clips.length - 1) {
+          bridge.dispatch({ type: 'move', id: st.selectedClipId, toIndex: idx + 1 });
+        }
+      } else if (act === 'remove') {
+        if (st.selectedClipId) {
+          bridge.dispatch({ type: 'remove', id: st.selectedClipId });
+          showToast('Клип удалён с таймлайна (исходник сохранён)');
+        }
+      } else if (act === 'open-export') {
+        openExportSheet();
+      }
+    });
+
+    q('[data-el="sheet-backdrop"]').addEventListener('click', (e) => {
+      if (e.target === q('[data-el="sheet-backdrop"]')) closeSheet();
+    });
+
+    q('[data-el="file-input"]').addEventListener('change', (e) => {
+      handleFileImport(e.target.files);
+      e.target.value = '';
+    });
+
+    q('[data-el="aspect"]').addEventListener('change', (e) => {
+      uiState.aspect = e.target.value;
+      if (typeof options.onAspectChange === 'function') options.onAspectChange(uiState.aspect, canvasEl);
+    });
+
+    // Subscribe to StudioVideoBridge events
+    const unsubscribe = bridge.subscribe((event) => {
+      if (!event) return;
+      if (event.type === 'state') {
+        render(event.state);
+      } else if (event.type === 'frame') {
+        uiState.frameStatus = event.status === 'error' ? 'error' : (event.status === 'ready' ? 'ready' : 'loading');
+        uiState.frameMessage = event.message || '';
+        render(bridge.getState());
+      } else if (event.type === 'export-progress') {
+        const line = q('[data-el="exp-progress-line"]');
+        if (line && !line.hidden) {
+          line.textContent = `${event.stage || 'Экспорт'}: ${Math.round((event.progress || 0) * 100)}%`;
+        }
+      } else if (event.type === 'error') {
+        showToast(event.message || 'Ошибка операции');
+      }
+    });
+
+    // Initial render
+    render(bridge.getState());
+
+    return {
+      registerMediaMeta,
+      getCanvas: () => canvasEl,
+      setAspect: (aspect) => {
+        uiState.aspect = aspect;
+        q('[data-el="aspect"]').value = aspect;
+      },
+      destroy() {
+        unsubscribe?.();
+        clearTimeout(toastTimer);
+        if (exportAbort) exportAbort.abort();
+        for (const url of posterUrls.values()) URL.revokeObjectURL(url);
+        posterUrls.clear();
+        container.innerHTML = '';
+      }
+    };
+  }
+
+  function rootGlobal() {
+    return typeof globalThis !== 'undefined' ? globalThis : window;
+  }
+
+  return Object.freeze({ mount, fmtTime, TRANSITION_LABELS });
+});
