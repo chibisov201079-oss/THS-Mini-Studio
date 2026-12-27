@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>THS Mini Studio v0.6 — Touch Timeline Preview (e08f9d7)</title>
+<link rel="stylesheet" href="./timeline-ui.css">
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  background: radial-gradient(circle at 12% 0%, rgba(212,175,106,0.11), transparent 38%),
+              radial-gradient(circle at 88% 12%, rgba(0,217,154,0.05), transparent 32%),
+              #0B1017;
+}
+</style>
+</head>
+<body>
+<div id="studio-root"></div>
+<script src="./video-timeline.js"></script>
+<script src="./timeline-ui.js"></script>
+<script>
+/* Local mock StudioVideoBridge strictly matching API-REQUIREMENTS-v0.6.md (e08f9d7).
+ * Swap with Vector's real StudioVideoBridge when ready. */
+(function () {
+  const V = window.ThsVideoTimeline;
+  const listeners = new Set();
+  const mediaStore = new Map();
+  let canvasEl = null, rafId = null, lastTick = 0, reqCounter = 1, mediaUid = 1;
+  let undoStack = [], redoStack = [], dragUndoSnapshot = null;
+
+  const st = {
+    revision: 0, timelineRevision: 0, timeline: V.empty(),
+    selectedClipId: null, playheadMs: 0, layout: V.layout(V.empty()),
+    canUndo: false, canRedo: false, status: 'idle'
+  };
+
+  const emit = (ev) => listeners.forEach(fn => { try { fn(ev); } catch (e) { console.error(e); } });
+  const snapshot = () => ({ ...st, canUndo: undoStack.length > 0, canRedo: redoStack.length > 0 });
+  const notify = () => {
+    st.revision++;
+    st.canUndo = undoStack.length > 0;
+    st.canRedo = redoStack.length > 0;
+    emit({ type: 'state', state: snapshot() });
+    drawFrame();
+  };
+
+  function applyTimeline(nextTl, { recordUndo = true } = {}) {
+    if (recordUndo) {
+      undoStack.push(JSON.stringify(st.timeline));
+      if (undoStack.length > 50) undoStack.shift();
+      redoStack = [];
+    }
+    st.timeline = nextTl;
+    st.timelineRevision++;
+    st.layout = V.layout(st.timeline);
+    if (st.playheadMs > st.layout.durationMs) st.playheadMs = st.layout.durationMs;
+    if (st.selectedClipId && !st.timeline.clips.some(c => c.id === st.selectedClipId)) {
+      st.selectedClipId = st.timeline.clips[0]?.id ?? null;
+    }
+    notify();
+  }
+
+  function drawFrame() {
+    if (!canvasEl) return;
+    const ctx = canvasEl.getContext('2d');
+    const w = canvasEl.width, h = canvasEl.height;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    if (st.layout.durationMs === 0) return;
+
+    const sampleTime = Math.min(Math.round(st.playheadMs), Math.max(0, st.layout.durationMs - 1));
+    const frame = V.sampleLayoutAt(st.layout, sampleTime);
+
+    for (const layer of frame.layers) {
+      const m = mediaStore.get(layer.mediaId);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+      ctx.translate(layer.translateX * w, 0);
+
+      if (m?.imgEl?.complete) {
+        const sc = Math.max(w / m.imgEl.naturalWidth, h / m.imgEl.naturalHeight);
+        ctx.drawImage(m.imgEl, (w - m.imgEl.naturalWidth * sc) / 2, (h - m.imgEl.naturalHeight * sc) / 2, m.imgEl.naturalWidth * sc, m.imgEl.naturalHeight * sc);
+      } else if (m?.videoEl?.readyState >= 2) {
+        const tSec = layer.mediaTimeMs / 1000;
+        if (Math.abs(m.videoEl.currentTime - tSec) > 0.08) { try { m.videoEl.currentTime = tSec; } catch (_) {} }
+        const sc = Math.max(w / (m.videoEl.videoWidth || w), h / (m.videoEl.videoHeight || h));
+        ctx.drawImage(m.videoEl, (w - (m.videoEl.videoWidth || w) * sc) / 2, (h - (m.videoEl.videoHeight || h) * sc) / 2, (m.videoEl.videoWidth || w) * sc, (m.videoEl.videoHeight || h) * sc);
+      } else {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, m?.color1 || '#1C283B');
+        g.addColorStop(1, m?.color2 || '#0B1017');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        const pct = (layer.sourceMs % 6000) / 6000;
+        ctx.fillStyle = m?.accent || '#D4AF6A';
+        ctx.fillRect(24, h * 0.58, (w - 48) * pct, 8);
+        ctx.fillStyle = '#F1F5F9';
+        ctx.font = '700 17px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(m?.name || layer.id, w / 2, h * 0.50);
+        ctx.fillStyle = '#F5DFA7';
+        ctx.font = '600 14px JetBrains Mono, monospace';
+        ctx.fillText(layer.kind === 'image' ? `photo ${(layer.sourceMs / 1000).toFixed(2)}s` : `src ${(layer.mediaTimeMs / 1000).toFixed(2)}s`, w / 2, h * 0.68);
+      }
+      ctx.restore();
+    }
+  }
+
+  const bridge = {
+    attachCanvas(el) { canvasEl = el; drawFrame(); },
+    registerDemoMedia(m) { mediaStore.set(m.mediaId, m); },
+    async importMedia(file) {
+      if (!file) throw new Error('Файл не выбран');
+      if (file.type.startsWith('image/')) {
+        return new Promise((res, rej) => {
+          const url = URL.createObjectURL(file), img = new Image();
+          img.onload = () => {
+            const mediaId = `img-${mediaUid++}`;
+            const rec = { mediaId, name: file.name, kind: 'image', durationMs: null, width: img.naturalWidth, height: img.naturalHeight, poster: file, imgEl: img };
+            mediaStore.set(mediaId, rec); res(rec);
+          };
+          img.onerror = () => { URL.revokeObjectURL(url); rej(new Error(`Не удалось декодировать фото: ${file.name}`)); };
+          img.src = url;
+        });
+      }
+      if (file.type.startsWith('video/')) {
+        return new Promise((res, rej) => {
+          const url = URL.createObjectURL(file), vid = document.createElement('video');
+          vid.muted = true; vid.playsInline = true; vid.preload = 'metadata';
+          vid.onloadedmetadata = () => {
+            if (!Number.isFinite(vid.duration) || vid.duration <= 0) { URL.revokeObjectURL(url); rej(new Error(`Некорректная длительность: ${file.name}`)); return; }
+            const mediaId = `vid-${mediaUid++}`;
+            const rec = { mediaId, name: file.name, kind: 'video', durationMs: Math.floor(vid.duration * 1000), width: vid.videoWidth || 1080, height: vid.videoHeight || 1920, poster: null, videoEl: vid };
+            mediaStore.set(mediaId, rec); res(rec);
+          };
+          vid.onerror = () => { URL.revokeObjectURL(url); rej(new Error(`Неподдерживаемый видеофайл: ${file.name}`)); };
+          vid.src = url;
+        });
+      }
+      throw new Error(`Неподдерживаемый формат: ${file.name}`);
+    },
+    getState: snapshot,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    dispatch(cmd) {
+      try {
+        if (cmd.type === 'insert') applyTimeline(V.insert(st.timeline, cmd.clip, cmd.index));
+        else if (cmd.type === 'trim') {
+          if (cmd.commit === false) {
+            if (!dragUndoSnapshot) dragUndoSnapshot = JSON.stringify(st.timeline);
+            applyTimeline(V.trim(st.timeline, cmd.id, cmd.inMs, cmd.outMs), { recordUndo: false });
+          } else {
+            if (dragUndoSnapshot) {
+              undoStack.push(dragUndoSnapshot);
+              if (undoStack.length > 50) undoStack.shift();
+              redoStack = []; dragUndoSnapshot = null;
+              applyTimeline(V.trim(st.timeline, cmd.id, cmd.inMs, cmd.outMs), { recordUndo: false });
+            } else applyTimeline(V.trim(st.timeline, cmd.id, cmd.inMs, cmd.outMs));
+          }
+        }
+        else if (cmd.type === 'split') applyTimeline(V.split(st.timeline, cmd.id, cmd.sourceMs, cmd.newId));
+        else if (cmd.type === 'remove') applyTimeline(V.remove(st.timeline, cmd.id));
+        else if (cmd.type === 'move') applyTimeline(V.move(st.timeline, cmd.id, cmd.toIndex));
+        else if (cmd.type === 'transition') applyTimeline(V.transition(st.timeline, cmd.id, cmd.transitionType, cmd.durationMs));
+        else if (cmd.type === 'audio') applyTimeline(V.audio(st.timeline, cmd.id, cmd.volume, cmd.muted));
+        else if (cmd.type === 'undo' && undoStack.length) { redoStack.push(JSON.stringify(st.timeline)); applyTimeline(JSON.parse(undoStack.pop()), { recordUndo: false }); }
+        else if (cmd.type === 'redo' && redoStack.length) { undoStack.push(JSON.stringify(st.timeline)); applyTimeline(JSON.parse(redoStack.pop()), { recordUndo: false }); }
+      } catch (err) {
+        emit({ type: 'error', operation: cmd.type, code: 'INVALID_CMD', message: err.message });
+      }
+      return snapshot();
+    },
+    select(id) { st.selectedClipId = id; notify(); },
+    async seek(ms) {
+      const requestId = reqCounter++;
+      st.playheadMs = Math.max(0, Math.min(st.layout.durationMs, Math.round(ms)));
+      notify();
+      const res = { requestId, revision: st.timelineRevision, timeMs: st.playheadMs, status: 'ready' };
+      emit({ type: 'frame', ...res });
+      return res;
+    },
+    async play() {
+      if (st.layout.durationMs === 0) return;
+      if (st.playheadMs >= st.layout.durationMs) st.playheadMs = 0;
+      st.status = 'playing'; lastTick = performance.now(); notify();
+      const step = (now) => {
+        if (st.status !== 'playing') return;
+        st.playheadMs += (now - lastTick); lastTick = now;
+        if (st.playheadMs >= st.layout.durationMs) { st.playheadMs = st.layout.durationMs; bridge.pause(); return; }
+        notify(); rafId = requestAnimationFrame(step);
+      };
+      rafId = requestAnimationFrame(step);
+    },
+    pause() { if (rafId) { cancelAnimationFrame(rafId); rafId = null; } if (st.status === 'playing') { st.status = 'idle'; notify(); } },
+    exportCapabilities() {
+      const hasMR = typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function';
+      const mp4 = hasMR ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4'].find(m => MediaRecorder.isTypeSupported(m)) : null;
+      const webm = hasMR ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) : null;
+      return { mp4Supported: Boolean(mp4), webmSupported: Boolean(webm), preferredMime: mp4 || webm || null, shareSupported: typeof navigator !== 'undefined' && typeof navigator.share === 'function' };
+    },
+    async exportVideo() { throw new Error('Mock bridge: реальный экспорт подключается из модуля Вектора.'); }
+  };
+
+  let ui = null;
+  function loadDemo() {
+    bridge.pause();
+    for (const c of [...bridge.getState().timeline.clips]) bridge.dispatch({ type: 'remove', id: c.id });
+    const mA = { mediaId: 'demo-a', name: 'Клип A (BTC 6с)', kind: 'video', durationMs: 6000, color1: '#152A45', color2: '#0B1626', accent: '#D4AF6A' };
+    const mB = { mediaId: 'demo-b', name: 'Клип B (ETH 6с)', kind: 'video', durationMs: 6000, color1: '#12352C', color2: '#091A16', accent: '#00D99A' };
+    const mP = { mediaId: 'demo-p', name: 'Фото обложки', kind: 'image', durationMs: null, color1: '#2B2418', color2: '#120F0A', accent: '#F5B942' };
+    [mA, mB, mP].forEach(m => { bridge.registerDemoMedia(m); ui.registerMediaMeta(m, m.name); });
+    bridge.dispatch({ type: 'insert', clip: { id: 'clip-a', mediaId: 'demo-a', kind: 'video', sourceDurationMs: 6000, inMs: 1000, outMs: 5000, transition: { type: 'cut', durationMs: 0 }, volume: 1, muted: false } });
+    bridge.dispatch({ type: 'insert', clip: { id: 'clip-b', mediaId: 'demo-b', kind: 'video', sourceDurationMs: 6000, inMs: 2000, outMs: 5000, transition: { type: 'dissolve', durationMs: 400 }, volume: 0.85, muted: false } });
+    bridge.dispatch({ type: 'insert', clip: { id: 'clip-p', mediaId: 'demo-p', kind: 'image', sourceDurationMs: null, inMs: 0, outMs: 3000, transition: { type: 'dip-black', durationMs: 400 }, volume: 0, muted: true } });
+    bridge.select('clip-a'); bridge.seek(0);
+  }
+
+  ui = window.ThsTimelineUI.mount(document.getElementById('studio-root'), bridge, {
+    onLoadDemo: loadDemo,
+    onAspectChange: (aspect, canvas) => {
+      const map = { '9:16': [360, 640], '4:5': [400, 500], '1:1': [480, 480], '16:9': [640, 360] };
+      const [w, h] = map[aspect] || [360, 640];
+      canvas.width = w; canvas.height = h;
+      bridge.seek(bridge.getState().playheadMs);
+    }
+  });
+  loadDemo();
+})();
+</script>
+</body>
+</html>
