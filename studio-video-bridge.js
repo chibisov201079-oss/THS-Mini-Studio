@@ -7,7 +7,7 @@
 })(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
  const abortError=()=>Object.assign(new Error('Операция отменена'),{name:'AbortError'});
- const freeze=t=>Object.freeze({...t,clips:Object.freeze(t.clips.map(c=>Object.freeze({...c,transition:Object.freeze({...c.transition})}))),...(t.audioClips?.length?{audioClips:Object.freeze(t.audioClips.map(c=>Object.freeze({...c})))}:{})});
+ const freeze=t=>Object.freeze({...t,clips:Object.freeze(t.clips.map(c=>Object.freeze({...c,transition:Object.freeze({...c.transition}),...(c.visual?{visual:Object.freeze({...c.visual})}:{})}))),...(t.audioClips?.length?{audioClips:Object.freeze(t.audioClips.map(c=>Object.freeze({...c})))}:{}),...(t.titleClips?.length?{titleClips:Object.freeze(t.titleClips.map(c=>Object.freeze({...c})))}:{})});
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  function create({timelineApi:V,media,renderer,exporter,clock={now:()=>performance.now(),raf:fn=>requestAnimationFrame(fn),cancel:id=>cancelAnimationFrame(id)},historyLimit=50}){
   if(!V||!media||!renderer||!exporter)throw Error('Нет компонентов видеоредактора');
@@ -68,6 +68,10 @@
       const c=cmd.clip,m=imports.get(c?.mediaId);
       if(!m||m.kind!=='audio'||m.durationMs!==c.sourceDurationMs)throw Error('Аудиоисточник отсутствует');
       next=V.insertAudio(timeline,c);break}
+     case 'setVisual':next=V.setVisual(timeline,id,cmd.visual);break;
+     case 'insertTitle':next=V.insertTitle(timeline,cmd.title);break;
+     case 'updateTitle':next=V.updateTitle(timeline,id,cmd.patch);break;
+     case 'removeTitle':next=V.removeTitle(timeline,id);break;
      case 'updateAudio':next=V.updateAudio(timeline,id,cmd.patch);break;
      case 'removeAudio':next=V.removeAudio(timeline,id);break;
      case 'trim': next=V.trim(timeline,id,cmd.inMs,cmd.outMs);break;
