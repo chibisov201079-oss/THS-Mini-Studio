@@ -15,8 +15,8 @@ test('all original audio and photo bytes survive project ZIP and old v1 remains 
  const picture={mediaId:'pic',kind:'image',durationMs:null,width:80,height:80,file:new File(['picbytes'],'pic.png',{type:'image/png'})};
  const sound={mediaId:'sound',kind:'audio',durationMs:10000,width:0,height:0,file:new File([new Uint8Array([3,7,0,255])],'голос.webm',{type:'audio/webm'})};
  const snapshot={format:P.FORMAT,version:1,aspect:'9:16',timeline:V.insertAudio(photo(),voice()),media:[picture,sound],playheadMs:0};
- const result=await P.unpack(await P.pack(snapshot,V,Z),V,Z);assert.equal(result.version,2);assert.deepEqual(result.timeline,snapshot.timeline);assert.equal(result.media[1].file.name,'голос.webm');assert.deepEqual(new Uint8Array(await result.media[1].file.arrayBuffer()),new Uint8Array([3,7,0,255]));
- const old=P.validate({...snapshot,timeline:photo(),media:[picture]},V);assert.equal(old.version,2);assert.equal(old.timeline.audioClips,undefined);
+ const result=await P.unpack(await P.pack(snapshot,V,Z),V,Z);assert.equal(result.version,P.VERSION);assert.deepEqual(result.timeline,snapshot.timeline);assert.equal(result.media[1].file.name,'голос.webm');assert.deepEqual(new Uint8Array(await result.media[1].file.arrayBuffer()),new Uint8Array([3,7,0,255]));
+ const old=P.validate({...snapshot,timeline:photo(),media:[picture]},V);assert.equal(old.version,P.VERSION);assert.equal(old.timeline.audioClips,undefined);
 });
 test('bridge validates audio source, saves it, trims and undoes independently of video',async()=>{
  const records=new Map();
