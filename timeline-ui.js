@@ -73,6 +73,7 @@
     let toastTimer = null;
     let exportAbort = null;
     let uid = 1;
+    let geometryKey = null, mediaRev = 0, latestFrameId = -1;
     const nextClipId = () => `clip-${Date.now().toString(36)}-${uid++}`;
 
     // Build DOM skeleton
@@ -218,6 +219,7 @@
         posterUrl = URL.createObjectURL(media.poster);
         posterUrls.set(media.mediaId, posterUrl);
       }
+      mediaRev++;
       uiState.mediaMeta.set(media.mediaId, {
         name: media.name || fallbackName || media.mediaId,
         kind: media.kind,
@@ -292,10 +294,14 @@
       const widthPx = Math.max(320, Math.ceil((durMs / 1000) * uiState.pxPerSec) + 80);
       tlCanvas.style.width = `${widthPx}px`;
 
-      // Ruler ticks
+      const newGeometryKey = [st.timelineRevision, st.selectedClipId, uiState.pxPerSec, mediaRev].join('|');
+      if (geometryKey !== newGeometryKey) {
+      geometryKey = newGeometryKey;
+      // Ruler ticks: adaptive interval prevents thousands of elements.
       ruler.innerHTML = '';
       const totalSec = Math.ceil(durMs / 1000) + 1;
-      for (let s = 0; s <= totalSec; s++) {
+      const tickStep = Math.max(1, Math.ceil(totalSec / 300));
+      for (let s = 0; s <= totalSec; s += tickStep) {
         const tick = document.createElement('div');
         tick.className = 'ths-v06-tick';
         tick.style.left = `${s * uiState.pxPerSec}px`;
@@ -376,6 +382,7 @@
         }
       });
 
+      }
       // Playhead & timecode
       q('[data-el="playhead"]').style.left = `${(st.playheadMs / 1000) * uiState.pxPerSec}px`;
       q('[data-el="timecode"]').innerHTML = `${fmtTime(st.playheadMs)} <span>/ ${fmtTime(st.layout.durationMs)}</span>`;
@@ -728,7 +735,8 @@
                 volume: 1,
                 muted: false
               };
-          bridge.dispatch({ type: 'insert', clip, index: insertIndex });
+          const result=bridge.dispatch({ type: 'insert', clip, index: insertIndex });
+          if (!result.timeline.clips.some(c => c.id === clipId)) throw new Error('Клип не добавлен');
           bridge.select(clipId);
           insertIndex++;
           showToast(`Добавлено: ${file.name}`);
@@ -846,6 +854,8 @@
       if (event.type === 'state') {
         render(event.state);
       } else if (event.type === 'frame') {
+        if (event.status === 'superseded' || event.requestId < latestFrameId) return;
+        latestFrameId = event.requestId;
         uiState.frameStatus = event.status === 'error' ? 'error' : (event.status === 'ready' ? 'ready' : 'loading');
         uiState.frameMessage = event.message || '';
         render(bridge.getState());
