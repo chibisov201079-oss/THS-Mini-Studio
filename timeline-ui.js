@@ -75,6 +75,7 @@
     let uid = 1;
     let geometryKey = null, mediaRev = 0, latestFrameId = -1;
     let persistenceApi = null, unsubscribePersistence = null, lastSaveStatus = null, zipBusy = false;
+    let voiceAbort=null,voiceSession=null,voiceTimer=null;const audioClips=st=>st.timeline.audioClips||[];
     const nextClipId = () => `clip-${Date.now().toString(36)}-${uid++}`;
 
     // Build DOM skeleton
@@ -84,7 +85,7 @@
           <div class="ths-v06-brand-group">
             <div class="ths-v06-brand">
               <span class="ths-v06-dot"></span>
-              <span>THS v0.6</span>
+              <span>THS v0.7</span>
             </div>
             <div class="ths-v06-tabs" role="tablist">
               <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
@@ -142,10 +143,17 @@
           </section>
 
           <section class="ths-v06-timeline-card">
+            <div class="ths-v06-audio-tools">
+              <button class="ths-v06-btn ths-v06-gold" data-act="add-audio" type="button">♪ Добавить звук</button>
+              <button class="ths-v06-btn" data-act="record-voice" type="button">🎙 Записать голос</button>
+              <button class="ths-v06-btn" data-act="audio-list" type="button">Дорожки <span data-el="audio-count">0</span></button>
+              <input data-el="audio-file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm" hidden>
+            </div>
             <div class="ths-v06-timeline-scroll" data-el="timeline-scroll">
               <div class="ths-v06-timeline-canvas" data-el="timeline-canvas">
                 <div class="ths-v06-ruler" data-el="ruler"></div>
                 <div class="ths-v06-track" data-el="track"></div>
+                <div class="ths-v06-audio-lane" data-el="audio-lane" hidden></div>
                 <div class="ths-v06-playhead" data-el="playhead">
                   <div class="ths-v06-playhead-knob" data-el="playhead-knob">▼</div>
                 </div>
@@ -160,7 +168,7 @@
             <button class="ths-v06-btn" data-act="insert-after" type="button">＋ После</button>
             <button class="ths-v06-btn" data-act="move-left" type="button">← Влево</button>
             <button class="ths-v06-btn" data-act="move-right" type="button">→ Вправо</button>
-            <button class="ths-v06-btn" data-act="audio" type="button">🔊 Звук</button>
+            <button class="ths-v06-btn" data-act="audio" type="button">🔊 Звук клипа</button>
             <button class="ths-v06-btn ths-v06-danger" data-act="remove" type="button">✕ Удалить</button>
           </section>
         </main>
@@ -201,13 +209,16 @@
       toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
     }
 
+    function cancelVoice(){voiceAbort?.abort();voiceAbort=null;voiceSession=null;clearInterval(voiceTimer);voiceTimer=null}
     function openSheet(title, html) {
+      if(voiceAbort)cancelVoice();
       q('[data-el="sheet-title"]').textContent = title;
       q('[data-el="sheet-body"]').innerHTML = html;
       q('[data-el="sheet-backdrop"]').hidden = false;
     }
 
     function closeSheet() {
+      if(voiceAbort)cancelVoice();
       q('[data-el="sheet-backdrop"]').hidden = true;
     }
 
@@ -289,11 +300,16 @@
         }
       }
 
+      // External track audio is independent of the original clip volume.
+      if(!isEmpty){const playingAudio=audioClips(st).filter(a=>!a.muted&&a.volume>0&&st.playheadMs>=a.startMs&&st.playheadMs<a.startMs+a.outMs-a.inMs);
+        if(playingAudio.length)q('[data-el="hud-gain"]').textContent+=' + дорожек: '+playingAudio.length;}
       // Timeline geometry
       const tlCanvas = q('[data-el="timeline-canvas"]');
       const ruler = q('[data-el="ruler"]');
       const track = q('[data-el="track"]');
-      const durMs = Math.max(st.layout.durationMs, 4000);
+      const audio=audioClips(st),audioEnd=audio.reduce((end,a)=>Math.max(end,a.startMs+a.outMs-a.inMs),0);
+      const durMs = Math.max(st.layout.durationMs, Math.min(audioEnd,Math.max(st.layout.durationMs+300000,300000)),4000);
+      q('[data-el="audio-count"]').textContent=audio.length;
       const widthPx = Math.max(320, Math.ceil((durMs / 1000) * uiState.pxPerSec) + 80);
       tlCanvas.style.width = `${widthPx}px`;
 
@@ -385,6 +401,12 @@
         }
       });
 
+      const lane=q('[data-el="audio-lane"]');lane.replaceChildren();lane.hidden=!audio.length;tlCanvas.classList.toggle('has-audio',audio.length>0);
+      for(const a of audio){const el=document.createElement('button');el.type='button';el.className='ths-v06-audio-clip '+(a.role==='voice'?'voice':'file');
+        el.style.left=(a.startMs/1000*uiState.pxPerSec)+'px';el.style.width=Math.max(38,(a.outMs-a.inMs)/1000*uiState.pxPerSec)+'px';
+        el.textContent=(a.role==='voice'?'🎙 ':'♪ ')+(uiState.mediaMeta.get(a.mediaId)?.name||'Аудио')+(a.muted?' 🔇':'');
+        el.title='Настроить аудио';el.addEventListener('click',()=>openExternalAudioEdit(a.id));lane.append(el);
+      }
       }
       // Playhead & timecode
       q('[data-el="playhead"]').style.left = `${(st.playheadMs / 1000) * uiState.pxPerSec}px`;
@@ -638,6 +660,76 @@
       }
     }
 
+
+    function audioStart(st){return st.layout.durationMs>100&&st.playheadMs<st.layout.durationMs-100?st.playheadMs:0}
+    async function addExternalAudio(file,role='audio',startMs=audioStart(bridge.getState())){
+      bridge.pause();
+      const m=await bridge.importMedia(file,{forceKind:'audio'});registerMediaMeta(m,file.name);
+      const id=nextClipId(),clip={id,mediaId:m.mediaId,sourceDurationMs:m.durationMs,startMs,inMs:0,outMs:m.durationMs,volume:role==='voice'?1:.65,muted:false,role};
+      const result=bridge.dispatch({type:'insertAudio',clip});
+      if(!audioClips(result).some(a=>a.id===id))throw Error('Звуковая дорожка не добавлена');
+      showToast('Добавлен звук: '+file.name);
+      openExternalAudioEdit(id);
+    }
+    function openExternalAudioList(){
+      bridge.pause();const list=audioClips(bridge.getState());
+      openSheet('Аудиодорожки',`
+        <div class="ths-v06-info">Музыка и голос звучат вместе с видео. Звук за пределами видеоряда не экспортируется.</div>
+        <div data-el="external-audio-list"></div>
+        <div class="ths-v06-field-row"><button class="ths-v06-btn ths-v06-gold" data-act="add-audio" type="button">♪ Загрузить аудио</button><button class="ths-v06-btn" data-act="record-voice" type="button">🎙 Запись</button></div>
+      `);
+      const host=q('[data-el="external-audio-list"]');
+      if(!list.length)host.textContent='Нет аудиодорожек.';
+      for(const a of list){const b=document.createElement('button');b.type='button';b.className='ths-v06-btn ths-v06-audio-list-item';b.textContent=(a.role==='voice'?'🎙 ':'♪ ')+(uiState.mediaMeta.get(a.mediaId)?.name||a.id)+' · '+(a.startMs/1000).toFixed(2)+'с · '+Math.round(a.volume*100)+'%';b.onclick=()=>openExternalAudioEdit(a.id);host.append(b)}
+    }
+    function openExternalAudioEdit(id){
+      bridge.pause();const st=bridge.getState(),a=audioClips(st).find(x=>x.id===id);if(!a)return;
+      const name=uiState.mediaMeta.get(a.mediaId)?.name||'Аудио',limit=(a.sourceDurationMs/1000).toFixed(3);
+      openSheet('Настройка звука',`
+        <div class="ths-v06-info">${escapeHtml(name)} · источник ${limit} с. Если звук длиннее видео, хвост не попадёт в экспорт.</div>
+        <label class="ths-v06-label">Начало на монтаже, с <input class="ths-v06-input" type="number" min="0" step="0.01" data-el="ext-start" value="${a.startMs/1000}"></label>
+        <label class="ths-v06-label">Обрезать начало источника, с <input class="ths-v06-input" type="number" min="0" max="${limit}" step="0.01" data-el="ext-in" value="${a.inMs/1000}"></label>
+        <label class="ths-v06-label">Обрезать конец источника, с <input class="ths-v06-input" type="number" min="0.1" max="${limit}" step="0.01" data-el="ext-out" value="${a.outMs/1000}"></label>
+        <label class="ths-v06-label">Громкость <input type="range" min="0" max="100" data-el="ext-volume" value="${Math.round(a.volume*100)}"><span data-el="ext-vol-label">${Math.round(a.volume*100)}%</span></label>
+        <label><input type="checkbox" data-el="ext-muted" ${a.muted?'checked':''}> Выключить звук</label>
+        <div class="ths-v06-field-row"><button type="button" class="ths-v06-btn ths-v06-gold" data-act="ext-apply">Применить</button><button type="button" class="ths-v06-btn ths-v06-danger" data-act="ext-remove">Удалить дорожку</button></div>
+      `);
+      q('[data-el="ext-volume"]').oninput=e=>q('[data-el="ext-vol-label"]').textContent=e.target.value+'%';
+      q('[data-act="ext-apply"]').onclick=()=>{
+        try{const val=s=>q(s).value.trim()===''?NaN:Math.round(Number(q(s).value)*1000);
+          const patch={startMs:val('[data-el="ext-start"]'),inMs:val('[data-el="ext-in"]'),outMs:val('[data-el="ext-out"]'),volume:Number(q('[data-el="ext-volume"]').value)/100,muted:q('[data-el="ext-muted"]').checked};
+          const timeline=bridge.getState().timeline;timelineApi.updateAudio(timeline,id,patch);bridge.dispatch({type:'updateAudio',id,patch});closeSheet();showToast('Аудиодорожка обновлена');
+        }catch(e){showToast(e.message)}
+      };
+      q('[data-act="ext-remove"]').onclick=()=>{bridge.dispatch({type:'removeAudio',id});closeSheet();showToast('Аудиодорожка удалена')};
+    }
+    function openVoiceSheet(){
+      bridge.pause();const at=audioStart(bridge.getState());
+      openSheet('Записать свой голос',`
+        <div class="ths-v06-info">Запись с микрофона остаётся на устройстве. Начало дорожки: ${(at/1000).toFixed(2)} с. До 5 минут. После записи можно обрезать и сдвинуть звук.</div>
+        <div class="ths-v06-info" data-el="voice-status">Нажмите «Начать запись» и разрешите микрофон.</div>
+        <div class="ths-v06-field-row"><button type="button" class="ths-v06-btn ths-v06-gold" data-act="voice-start">● Начать запись</button><button type="button" class="ths-v06-btn" data-act="voice-stop" disabled>■ Стоп</button><button type="button" class="ths-v06-btn" data-act="voice-cancel">Отмена</button></div>
+      `);
+      q('[data-act="voice-start"]').onclick=async()=>{
+        const controller=new AbortController();voiceAbort=controller;
+        const status=q('[data-el="voice-status"]'),start=q('[data-act="voice-start"]'),stop=q('[data-act="voice-stop"]');start.disabled=true;
+        status.textContent='Ожидание разрешения микрофона…';
+        try{
+          if(!globalThis.ThsVoiceRecorder)throw Error('Модуль микрофона недоступен');
+          const session=await globalThis.ThsVoiceRecorder.start({signal:controller.signal});
+          if(controller.signal.aborted){await session.cancel().catch(()=>{});return}
+          voiceSession=session;stop.disabled=false;status.textContent='Запись 00:00';voiceTimer=setInterval(()=>{status.textContent='Запись '+fmtTime(Date.now()-session.startedAt)},250);
+          const file=await session.done;
+          if(controller.signal.aborted)return;
+          clearInterval(voiceTimer);voiceTimer=null;voiceSession=null;voiceAbort=null;stop.disabled=true;status.textContent='Обработка записи…';
+          await addExternalAudio(file,'voice',at);
+        }catch(e){if(!controller.signal.aborted){status.textContent=e?.message||'Ошибка микрофона';start.disabled=false;stop.disabled=true;showToast(status.textContent)}}
+        finally{if(voiceAbort===controller){voiceAbort=null;voiceSession=null;clearInterval(voiceTimer);voiceTimer=null}}
+      };
+      q('[data-act="voice-stop"]').onclick=()=>{if(voiceSession)void voiceSession.stop().catch(()=>{})};
+      q('[data-act="voice-cancel"]').onclick=()=>{cancelVoice();closeSheet()};
+    }
+
     function openProjectSheet() {
       if (!persistenceApi) {
         showToast('Модуль сохранения недоступен');
@@ -645,7 +737,7 @@
       }
       const info = describeSaveStatus(lastSaveStatus || persistenceApi.getStatus?.());
       const canShareApi = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
-      const hasClips = bridge.getState().timeline.clips.length > 0;
+      const hasClips = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0;
 
       openSheet('Проект и ZIP (монтаж)', `
         <div class="ths-v06-info ${info.cls}" data-el="proj-status-text">${escapeHtml(info.full)}</div>
@@ -675,7 +767,7 @@
         zipBusy = busy;
         container.querySelectorAll('[data-el="sheet-body"] button').forEach(b => {
           if (b.dataset.act === 'proj-export-zip' || b.dataset.act === 'proj-share-zip') {
-            const empty = bridge.getState().timeline.clips.length === 0;
+            const empty = bridge.getState().timeline.clips.length === 0 && audioClips(bridge.getState()).length===0;
             b.disabled = busy || empty || (b.dataset.act === 'proj-share-zip' && !canShareApi);
           } else {
             b.disabled = busy;
@@ -766,7 +858,7 @@
         const file = ev.target.files?.[0];
         zipInput.value = '';
         if (!file) return;
-        const nonEmpty = bridge.getState().timeline.clips.length > 0;
+        const nonEmpty = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0;
         if (nonEmpty) {
           pendingZipFile = file;
           const box = q('[data-el="zip-confirm-box"]');
@@ -801,7 +893,7 @@
         ? (caps.preferredMime === 'video/mp4' ? 'MP4 (кодек выбирает браузер)' : 'MP4 (H.264 + AAC)')
         : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
 
-      openSheet('Экспорт видео (v0.6)', `
+      openSheet('Экспорт видео (v0.7)', `
         <div class="ths-v06-pill-grid" data-el="exp-res">
           <button type="button" class="ths-v06-choice active" data-res="720p">720p (быстрее)</button>
           <button type="button" class="ths-v06-choice" data-res="1080p">1080p (Full HD)</button>
@@ -1001,10 +1093,18 @@
         q('[data-el="file-input"]').click();
       } else if (act === 'load-demo' && typeof options.onLoadDemo === 'function') {
         options.onLoadDemo();
+      } else if(act==='add-audio'){
+        q('[data-el="audio-file-input"]').click();
+      } else if(act==='record-voice'){
+        openVoiceSheet();
+      } else if(act==='audio-list'){
+        openExternalAudioList();
       } else if (act === 'new-montage') {
+        if((st.timeline.clips.length||audioClips(st).length)&&!confirm('Создать новый пустой монтаж? Сохраните ZIP, если хотите оставить копию.'))return;
         bridge.pause();
         if (typeof options.onNewMontage === 'function') options.onNewMontage();
         else {
+          for(const a of [...audioClips(st)])bridge.dispatch({type:'removeAudio',id:a.id});
           for (const c of [...st.timeline.clips]) {
             bridge.dispatch({ type: 'remove', id: c.id });
           }
@@ -1045,6 +1145,9 @@
       if (e.target === q('[data-el="sheet-backdrop"]')) closeSheet();
     });
 
+    q('[data-el="audio-file-input"]').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;try{await addExternalAudio(file)}catch(err){showToast(err?.message||'Не удалось добавить звук')}});
+    const cancelHiddenVoice=()=>{if(document.hidden&&voiceAbort){cancelVoice();closeSheet();showToast('Запись остановлена при сворачивании')}};
+    document.addEventListener('visibilitychange',cancelHiddenVoice);
     q('[data-el="file-input"]').addEventListener('change', (e) => {
       handleFileImport(e.target.files);
       e.target.value = '';
@@ -1089,6 +1192,7 @@
         q('[data-el="aspect"]').value = aspect;
       },
       setMode: (mode) => {
+        if(mode==='script'&&voiceAbort)cancelVoice();
         uiState.mode = mode === 'script' ? 'script' : 'montage';
         container.querySelectorAll('[data-tab]').forEach(t => t.classList.toggle('active', t.dataset.tab === uiState.mode));
         if (typeof options.onModeChange !== 'function') {
@@ -1116,6 +1220,7 @@
         }
       },
       destroy() {
+        cancelVoice();document.removeEventListener('visibilitychange',cancelHiddenVoice);
         unsubscribePersistence?.();
         unsubscribePersistence = null;
         unsubscribe?.();
