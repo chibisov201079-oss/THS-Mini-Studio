@@ -13,18 +13,18 @@
   const [a,b]=ratio;return a>=b?{width:Math.round(h*a/b/2)*2,height:h}:{width:h,height:Math.round(h*b/a/2)*2};
  }
  function choose(){
-  if(typeof MediaRecorder==='undefined'||typeof HTMLCanvasElement==='undefined'||!HTMLCanvasElement.prototype.captureStream||!(globalThis.AudioContext||globalThis.webkitAudioContext))return {m:null,w:null};
+  if(typeof MediaRecorder==='undefined'||typeof HTMLCanvasElement==='undefined'||!HTMLCanvasElement.prototype.captureStream||!(globalThis.AudioContext||globalThis.webkitAudioContext))return {m:null,w:null,h:null};
   const supported=m=>{try{return MediaRecorder.isTypeSupported(m)}catch{return false}};
-  return {m:mp4.find(supported)||null,w:webm.find(supported)||null};
+  return {m:mp4.find(supported)||null,w:webm.find(supported)||null,h:mp4.slice(0,-1).find(supported)||null};
  }
- function capabilities(){const {m,w}=choose();return {mp4Supported:!!m,webmSupported:!!w,preferredMime:m||w||null,shareSupported:typeof navigator!=='undefined'&&typeof navigator.share==='function'}}
+ function capabilities(){const {m,w,h}=choose();return {h264Mime:h,socialSupported:!!(m||w)&&!!globalThis.crypto?.subtle,mp4Supported:!!m,webmSupported:!!w,preferredMime:m||w||null,shareSupported:typeof navigator!=='undefined'&&typeof navigator.share==='function'}}
  function sleep(ms,signal){if(signal?.aborted)return Promise.reject(abortError());return new Promise((resolve,reject)=>{
   const id=setTimeout(()=>{signal?.removeEventListener('abort',cancel);resolve()},Math.max(0,ms));
   function cancel(){clearTimeout(id);reject(abortError())}signal?.addEventListener('abort',cancel,{once:true});
  })}
  function create({timelineApi:V,media,mediaApi:M}){
   let busy=false;
-  async function exportVideo(layout,options={}){
+  async function recordVideo(layout,options={}){
    if(busy)throw Error('Экспорт уже выполняется');
    if(!layout.durationMs)throw Error('Нет клипов');
    const {resolution='720p',aspect='9:16',fps=30,signal,onProgress=()=>{}}=options;
@@ -80,6 +80,15 @@
     stream?.getTracks().forEach(t=>t.stop());videoStream?.getTracks().forEach(t=>t.stop());
     renderer.dispose();signal?.removeEventListener('abort',abort);document.removeEventListener('visibilitychange',hidden);busy=false;
    }
+  }
+  async function exportVideo(layout,options={}){
+   if(!options.social)return recordVideo(layout,options);
+   const caps=capabilities(),S=globalThis.ThsSocialExport;
+   if(!S||!caps.socialSupported)throw Error('Совместимый экспорт недоступен в этом браузере');
+   const progress=options.onProgress||(()=>{});
+   const result=await recordVideo(layout,{...options,mime:caps.h264Mime||caps.preferredMime,onProgress:(p,s)=>progress(p*.6,s)});
+   if(options.signal?.aborted)throw abortError();
+   return S.ensure(result,{signal:options.signal,onProgress:progress});
   }
   return Object.freeze({capabilities,exportVideo});
  }

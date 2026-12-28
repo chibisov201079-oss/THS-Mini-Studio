@@ -9,7 +9,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'ths-mini-studio-app-';
-const CACHE_VERSION = 'v1.2.0-test';
+const CACHE_VERSION = 'v1.3.0-test';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const APP_SHELL = [
@@ -25,21 +25,26 @@ const APP_SHELL = [
   './mov.js?v=0.5',
   './export.js?v=0.5',
   './fflate.js',
-  './timeline-ui.css?v=1.2',
-  './video-timeline.js?v=1.2',
-  './studio-video-media.js?v=1.2',
-  './studio-video-export.js?v=0.6',
-  './studio-video-bridge.js?v=1.2',
+  './timeline-ui.css?v=1.3',
+  './video-timeline.js?v=1.3',
+  './studio-video-media.js?v=1.3',
+  './studio-social-export.js?v=1.3',
+  './studio-video-export.js?v=1.3',
+  './studio-video-bridge.js?v=1.3',
   './studio-voice-recorder.js?v=0.7',
-  './studio-local-captions.js?v=1.2',
-  './timeline-ui.js?v=1.2',
-  './studio-montage-persistence.js?v=1.2',
+  './studio-local-captions.js?v=1.3',
+  './timeline-ui.js?v=1.3',
+  './studio-montage-persistence.js?v=1.3',
   './studio-v06-shell.js?v=0.6.1',
   './timeline-v06-real.html',
   './timeline-ui.css',
   './video-timeline.js',
   './studio-video-media.js',
   './studio-video-export.js',
+  './studio-social-export.js',
+  './vendor/ffmpeg/ffmpeg.js',
+  './vendor/ffmpeg/814.ffmpeg.js',
+  './vendor/ffmpeg/LICENSE.txt',
   './studio-video-bridge.js',
   './studio-voice-recorder.js',
   './studio-local-captions.js',

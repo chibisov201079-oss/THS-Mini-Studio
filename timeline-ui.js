@@ -85,7 +85,7 @@
           <div class="ths-v06-brand-group">
             <div class="ths-v06-brand">
               <span class="ths-v06-dot"></span>
-              <span>THS v1.2 тест</span>
+              <span>THS v1.3 тест</span>
             </div>
             <div class="ths-v06-tabs" role="tablist">
               <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
@@ -1087,19 +1087,24 @@
         ? (caps.preferredMime === 'video/mp4' ? 'MP4 (кодек выбирает браузер)' : 'MP4 (H.264 + AAC)')
         : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
 
-      openSheet('Экспорт видео (v1.2 тест)', `
+      openSheet('Экспорт видео (v1.3 тест)', `
         <div class="ths-v06-pill-grid" data-el="exp-res">
           <button type="button" class="ths-v06-choice active" data-res="720p">720p (быстрее)</button>
           <button type="button" class="ths-v06-choice" data-res="1080p">1080p (Full HD)</button>
         </div>
+        <label class="ths-v06-label">Режим экспорта <select data-el="exp-mode">
+          <option value="social" ${caps.socialSupported?'selected':'disabled'}>Для соцсетей — H.264/AAC</option>
+          <option value="fast" ${caps.socialSupported?'':'selected'}>Быстрый — кодек браузера</option>
+        </select></label>
+        <div class="ths-v06-info" data-el="exp-help">Режим соцсетей проверяет кодеки. При необходимости загрузит 32 МБ бесплатного кодека и перекодирует на устройстве (до 120 с / 64 МБ). Медиа не отправляются в сеть.</div>
         <div class="ths-v06-info">
           <div>Формат: <strong>${uiState.aspect}</strong> · Длина: <strong>${fmtTime(st.layout.durationMs)}</strong></div>
-          <div style="margin-top:4px;">Кодек: <strong>${formatLabel}</strong></div>
+          <div style="margin-top:4px;">Кодек: <strong data-el="exp-codec">${caps.socialSupported?'H.264 + AAC (проверка файла)':formatLabel}</strong></div>
           <div data-el="exp-progress-line" style="margin-top:6px;color:var(--gold-light);" hidden></div>
         </div>
         <div class="ths-v06-field-row">
           <button type="button" class="ths-v06-btn ths-v06-gold" data-act="exp-start" style="flex:1;" ${!caps.preferredMime || st.layout.durationMs === 0 ? 'disabled' : ''}>
-            Собрать ${caps.mp4Supported ? 'MP4' : (caps.webmSupported ? 'WebM' : 'видео')}
+            Собрать ${caps.socialSupported||caps.mp4Supported ? 'MP4' : (caps.webmSupported ? 'WebM' : 'видео')}
           </button>
           <button type="button" class="ths-v06-btn" data-act="exp-cancel" hidden>Отмена</button>
         </div>
@@ -1116,13 +1121,14 @@
         });
       });
 
+      const mode=q('[data-el="exp-mode"]');mode.onchange=()=>{const social=mode.value==='social';q('[data-el="exp-codec"]').textContent=social?'H.264 + AAC (проверка файла)':formatLabel;q('[data-act="exp-start"]').textContent=social||caps.mp4Supported?'Собрать MP4':'Собрать WebM';q('[data-el="exp-help"]').hidden=!social};
       q('[data-act="exp-start"]').addEventListener('click', async () => {
         const startBtn = q('[data-act="exp-start"]');
         const cancelBtn = q('[data-act="exp-cancel"]');
         const progLine = q('[data-el="exp-progress-line"]');
         const resRow = q('[data-el="exp-result-row"]');
         exportAbort = new AbortController();
-        startBtn.disabled = true;
+        startBtn.disabled = true;mode.disabled=true;
         cancelBtn.hidden = false;
         resRow.hidden = true;
         progLine.hidden = false;
@@ -1134,18 +1140,19 @@
             aspect: uiState.aspect,
             fps,
             mime: caps.preferredMime || undefined,
+            social: mode.value==='social',
             signal: exportAbort.signal
           });
           if (!result || !result.blob || result.blob.size === 0) {
             throw new Error('Экспорт вернул пустой файл');
           }
           uiState.lastExport = result;
-          progLine.textContent = `Готово: ${result.filename} (${(result.blob.size / (1024 * 1024)).toFixed(2)} МБ)`;
+          progLine.textContent = `Готово: ${result.filename} (${(result.blob.size / (1024 * 1024)).toFixed(2)} МБ)${result.verifiedCodec?' · '+result.verifiedCodec+' подтверждены':''}`;
           resRow.hidden = false;
         } catch (err) {
           progLine.textContent = err?.name === 'AbortError' ? 'Экспорт отменён' : (err?.message || 'Ошибка экспорта');
         } finally {
-          startBtn.disabled = false;
+          startBtn.disabled = false;mode.disabled=false;
           cancelBtn.hidden = true;
           exportAbort = null;
         }
