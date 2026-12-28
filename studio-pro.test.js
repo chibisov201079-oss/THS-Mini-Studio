@@ -29,7 +29,7 @@ test('ZIP v4 keeps source bytes, PIP, speed, logo, fades and title times',async(
  let t=V.setSpeed(V.insert(V.empty(),video()),'v',1.5);t=V.insertOverlay(V.insertOverlay(t,pip),logo);t=V.insertAudio(t,{id:'a',mediaId:'sound',sourceDurationMs:6000,startMs:0,inMs:0,outMs:6000,fadeInMs:300,fadeOutMs:400});
  t=V.insertTitles(t,[{id:'sub',text:'Подпись',startMs:0,endMs:1000,position:'bottom',style:'subtitle',fade:false}]);
  const media=[['v','video',6000],['small','video',3000],['shield','image',null],['sound','audio',6000]].map(([mediaId,kind,durationMs])=>({mediaId,kind,durationMs,width:kind==='audio'?0:80,height:kind==='audio'?0:80,file:new File([mediaId],mediaId+'.bin')}));
- const s={format:P.FORMAT,version:3,timeline:t,media,aspect:'9:16',playheadMs:0};const r=await P.unpack(await P.pack(s,V,Z),V,Z);assert.equal(r.version,4);assert.deepEqual(r.timeline,t);assert.equal(await r.media[1].file.text(),'small');
+ const s={format:P.FORMAT,version:3,timeline:t,media,aspect:'9:16',playheadMs:0};const r=await P.unpack(await P.pack(s,V,Z),V,Z);assert.equal(r.version,P.VERSION);assert.deepEqual(r.timeline,t);assert.equal(await r.media[1].file.text(),'small');
 });
 test('renderer opens one muted PIP decoder in addition to base transition pair; color settings respected',async()=>{
  const videos=[],draws=[];
@@ -47,3 +47,4 @@ test('bridge batch subtitle insertion is atomic, can undo as single action',asyn
  const b=B.create({timelineApi:V,media,renderer:{async renderFrame(){},stopPlayback(){}},exporter:{}});await b.importMedia(new File(['x'],'pic'));b.dispatch({type:'insert',clip:photo()});
  const cues=C.fromLines('Один\nДва',0,2000).map((c,i)=>({...c,id:'t'+i,position:'bottom',style:'subtitle'}));b.dispatch({type:'insertTitles',titles:cues});assert.equal(b.getState().timeline.titleClips.length,2);b.dispatch({type:'undo'});assert.equal(b.getState().timeline.titleClips,undefined);b.dispose();
 });
+

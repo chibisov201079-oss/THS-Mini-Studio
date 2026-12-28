@@ -75,7 +75,7 @@
     let uid = 1;
     let geometryKey = null, mediaRev = 0, latestFrameId = -1;
     let persistenceApi = null, unsubscribePersistence = null, lastSaveStatus = null, zipBusy = false;
-    let voiceAbort=null,voiceSession=null,voiceTimer=null;const audioClips=st=>st.timeline.audioClips||[],titleClips=st=>st.timeline.titleClips||[],overlays=st=>st.timeline.overlayClips||[];
+    let voiceAbort=null,voiceSession=null,voiceTimer=null;const audioClips=st=>st.timeline.audioClips||[],titleClips=st=>st.timeline.titleClips||[],overlays=st=>st.timeline.overlayClips||[],marks=st=>st.timeline.markClips||[];
     const nextClipId = () => `clip-${Date.now().toString(36)}-${uid++}`;
 
     // Build DOM skeleton
@@ -85,7 +85,7 @@
           <div class="ths-v06-brand-group">
             <div class="ths-v06-brand">
               <span class="ths-v06-dot"></span>
-              <span>THS v1.1 тест</span>
+              <span>THS v1.2 тест</span>
             </div>
             <div class="ths-v06-tabs" role="tablist">
               <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
@@ -151,7 +151,7 @@
               <button class="ths-v06-btn" data-act="record-voice" type="button">🎙 Записать голос</button>
               <button class="ths-v06-btn" data-act="audio-list" type="button">Дорожки <span data-el="audio-count">0</span></button>
               <button class="ths-v06-btn" data-act="fit-voice" type="button" title="Подогнать длительность слайдов под голосовые дорожки">⏱ Под голос</button>
-              <button class="ths-v06-btn ths-v06-gold" data-act="title-list" type="button">＋ Текст</button>
+              <button class="ths-v06-btn ths-v06-gold" data-act="title-list" type="button">＋ Текст</button><button class="ths-v06-btn ths-v06-gold" data-act="mark-list" type="button">🎯 Выделение</button>
               <input data-el="audio-file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm" hidden>
             </div>
             <div class="ths-v06-timeline-scroll" data-el="timeline-scroll">
@@ -160,7 +160,7 @@
                 <div class="ths-v06-track" data-el="track"></div>
                 <div class="ths-v06-audio-lane" data-el="audio-lane" hidden></div>
                 <div class="ths-v06-title-lane" data-el="title-lane" hidden></div>
-                <div class="ths-v06-overlay-lane" data-el="overlay-lane" hidden></div>
+                <div class="ths-v06-overlay-lane" data-el="overlay-lane" hidden></div><div class="ths-v06-mark-lane" data-el="mark-lane" hidden></div>
                 <div class="ths-v06-playhead" data-el="playhead">
                   <div class="ths-v06-playhead-knob" data-el="playhead-knob">▼</div>
                 </div>
@@ -315,8 +315,8 @@
       const tlCanvas = q('[data-el="timeline-canvas"]');
       const ruler = q('[data-el="ruler"]');
       const track = q('[data-el="track"]');
-      const audio=audioClips(st),titles=titleClips(st),over=overlays(st),overEnd=over.reduce((end,t)=>Math.max(end,t.startMs+t.outMs-t.inMs),0),audioEnd=audio.reduce((end,a)=>Math.max(end,a.startMs+a.outMs-a.inMs),0),titleEnd=titles.reduce((end,t)=>Math.max(end,t.endMs),0);
-      const durMs = Math.max(st.layout.durationMs, Math.min(Math.max(audioEnd,titleEnd,overEnd),Math.max(st.layout.durationMs+300000,300000)),4000);
+      const audio=audioClips(st),titles=titleClips(st),over=overlays(st),mark=marks(st),markEnd=mark.reduce((end,t)=>Math.max(end,t.endMs),0),overEnd=over.reduce((end,t)=>Math.max(end,t.startMs+t.outMs-t.inMs),0),audioEnd=audio.reduce((end,a)=>Math.max(end,a.startMs+a.outMs-a.inMs),0),titleEnd=titles.reduce((end,t)=>Math.max(end,t.endMs),0);
+      const durMs = Math.max(st.layout.durationMs, Math.min(Math.max(audioEnd,titleEnd,overEnd,markEnd),Math.max(st.layout.durationMs+300000,300000)),4000);
       q('[data-el="audio-count"]').textContent=audio.length;
       const widthPx = Math.max(320, Math.ceil((durMs / 1000) * uiState.pxPerSec) + 80);
       tlCanvas.style.width = `${widthPx}px`;
@@ -426,6 +426,8 @@
         el.textContent='T · '+t.text;el.title='Изменить титр';el.onclick=()=>openTitleEdit(t.id);titleLane.append(el)}
       const overlayLane=q('[data-el="overlay-lane"]');overlayLane.replaceChildren();overlayLane.hidden=!over.length;tlCanvas.classList.toggle('has-overlay',over.length>0);
       for(const a of over){const el=document.createElement('button');el.type='button';el.className='ths-v06-overlay-clip';el.style.left=(a.startMs/1000*uiState.pxPerSec)+'px';el.style.width=Math.max(38,(a.outMs-a.inMs)/1000*uiState.pxPerSec)+'px';el.textContent=(a.role==='logo'?'THS':'PIP')+' · '+(uiState.mediaMeta.get(a.mediaId)?.name||a.kind);el.onclick=()=>openOverlayEdit(a.id);overlayLane.append(el)}
+      const markLane=q('[data-el="mark-lane"]');markLane.replaceChildren();markLane.hidden=!mark.length;tlCanvas.classList.toggle('has-marks',mark.length>0);
+      for(const m of mark){const el=document.createElement('button');el.type='button';el.className='ths-v06-mark-clip';el.style.left=(m.startMs/1000*uiState.pxPerSec)+'px';el.style.width=Math.max(38,(m.endMs-m.startMs)/1000*uiState.pxPerSec)+'px';el.textContent=markName(m.kind);el.onclick=()=>openMarkEdit(m.id);markLane.append(el)}
       }
       // Playhead & timecode
       q('[data-el="playhead"]').style.left = `${(st.playheadMs / 1000) * uiState.pxPerSec}px`;
@@ -807,13 +809,53 @@
     }
 
 
+    const markName=kind=>({spotlight:'◉ Прожектор',pointer:'✦ Волшебная указка',frame:'▣ Рамка'})[kind]||'Выделение';
+    function openMarkList(){
+      bridge.pause();const st=bridge.getState();
+      if(!st.layout.durationMs){showToast('Сначала добавьте фото или видео');return}
+      openSheet('Выделение графика',`
+       <div class="ths-v06-info">Прожектор затемняет фон, указка ведёт взгляд к цели, рамка обводит зону. Все эффекты попадут в ролик. Для движения задайте начальную и конечную точки.</div>
+       <div class="ths-v06-pro-grid"><button class="ths-v06-btn ths-v06-gold" data-act="mark-spotlight">◉ Прожектор</button><button class="ths-v06-btn" data-act="mark-pointer">✦ Волшебная указка</button><button class="ths-v06-btn" data-act="mark-frame">▣ Рамка</button></div><div data-el="mark-list"></div>`);
+      const list=q('[data-el="mark-list"]');for(const m of marks(st)){const b=document.createElement('button');b.type='button';b.className='ths-v06-btn';b.textContent=markName(m.kind)+' · '+(m.startMs/1000).toFixed(2)+' с';b.onclick=()=>openMarkEdit(m.id);list.append(b)}
+    }
+    function openMarkEdit(id,kind='spotlight'){
+      bridge.pause();const st=bridge.getState(),L=st.layout.durationMs,old=marks(st).find(m=>m.id===id);
+      if(!L){showToast('Добавьте кадр');return}
+      const start=Math.max(0,Math.min(st.playheadMs,L-100)),m=old||{id:nextClipId(),kind,startMs:start,endMs:Math.min(L,start+2000),x:.5,y:.5,x2:.5,y2:.5,size:.18,color:'gold',opacity:.75};
+      let x=m.x,y=m.y,x2=m.x2,y2=m.y2,moving=x!==x2||y!==y2;
+      const source=q('[data-el="canvas"]'),thumb=document.createElement('canvas');thumb.width=source.width;thumb.height=source.height;thumb.getContext('2d').drawImage(source,0,0);
+      openSheet(markName(m.kind),`
+       <div class="ths-v06-info">Коснитесь мини-кадра, чтобы выбрать точку. Для точного движения включите конечную точку и коснитесь её. Мини-кадр соответствует текущей позиции воспроизведения.</div>
+       <canvas data-el="mark-preview" class="ths-v12-mark-preview" aria-label="Предпросмотр выделения"></canvas>
+       <label><input data-el="mark-move" type="checkbox" ${moving?'checked':''}> Движение от начала к концу</label>
+       <label class="ths-v06-label">Какую точку выбрать <select data-el="mark-point"><option value="start">Начальную</option><option value="end">Конечную</option></select></label>
+       <div class="ths-v06-field-row"><label class="ths-v06-label">Начало, с<input type="number" min="0" step=".01" data-el="mark-start" value="${m.startMs/1000}"></label><label class="ths-v06-label">Конец, с<input type="number" min=".1" step=".01" data-el="mark-end" value="${m.endMs/1000}"></label></div>
+       <label class="ths-v06-label">Размер <input type="range" data-el="mark-size" min="6" max="45" value="${Math.round(m.size*100)}"></label>
+       <label class="ths-v06-label">${m.kind==='spotlight'?'Затемнение':'Непрозрачность'} <input type="range" data-el="mark-opacity" min="10" max="100" value="${Math.round(m.opacity*100)}"></label>
+       <label class="ths-v06-label">Цвет <select data-el="mark-color">${Object.entries({gold:'Золото THS',white:'Белый',green:'Зелёный',red:'Красный'}).map(([v,l])=>'<option value="'+v+'" '+(v===m.color?'selected':'')+'>'+l+'</option>').join('')}</select></label>
+       <div class="ths-v06-field-row"><button type="button" class="ths-v06-btn ths-v06-gold" data-act="mark-apply">Применить</button>${old?'<button type="button" class="ths-v06-btn ths-v06-danger" data-act="mark-remove">Удалить</button>':''}</div>`);
+      const canvas=q('[data-el="mark-preview"]');canvas.width=thumb.width;canvas.height=thumb.height;
+      const point=q('[data-el="mark-point"]'),move=q('[data-el="mark-move"]');
+      function params(){return {...m,x,y,x2:moving?x2:x,y2:moving?y2:y,size:Number(q('[data-el="mark-size"]').value)/100,opacity:Number(q('[data-el="mark-opacity"]').value)/100,color:q('[data-el="mark-color"]').value}}
+      function preview(){const ctx=canvas.getContext('2d');ctx.drawImage(thumb,0,0);const a=params(),end=moving&&point.value==='end';globalThis.ThsVideoMedia.drawMarks(ctx,[{...a,x:end?a.x2:a.x,y:end?a.y2:a.y,alpha:1,pulse:1}],canvas.width,canvas.height)}
+      function select(e){const rect=canvas.getBoundingClientRect(),px=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width)),py=Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height));if(moving&&point.value==='end'){x2=px;y2=py}else{x=px;y=py;if(!moving){x2=x;y2=y}}preview()}
+      canvas.addEventListener('pointerdown',select);move.onchange=()=>{moving=move.checked;if(!moving){point.value='start';x2=x;y2=y}point.disabled=!moving;preview()};point.disabled=!moving;point.onchange=preview;
+      for(const key of ['mark-size','mark-opacity','mark-color'])q('[data-el="'+key+'"]').oninput=preview;preview();
+      q('[data-act="mark-apply"]').onclick=()=>{try{
+       const val=key=>q('[data-el="'+key+'"]').value.trim()===''?NaN:Math.round(Number(q('[data-el="'+key+'"]').value)*1000);
+       const a={...params(),startMs:val('mark-start'),endMs:val('mark-end')};if(a.endMs>L)throw Error('Выделение выходит за видеоряд');
+       const raw=bridge.getState().timeline;if(old)timelineApi.updateMark(raw,m.id,a);else timelineApi.insertMark(raw,a);
+       bridge.dispatch(old?{type:'updateMark',id:m.id,patch:a}:{type:'insertMark',mark:a});closeSheet();bridge.seek(Math.min(L-1,a.startMs+Math.floor((a.endMs-a.startMs)/2)));showToast('Выделение сохранено');
+      }catch(e){showToast(e.message)}};
+      if(old)q('[data-act="mark-remove"]').onclick=()=>{bridge.dispatch({type:'removeMark',id:m.id});closeSheet()};
+    }
     function openProTools(){
       bridge.pause();openSheet('Инструменты монтажа',`
        <div class="ths-v06-info">Дополнительные локальные инструменты. Файлы остаются на устройстве.</div>
        <div class="ths-v06-pro-grid">
         <button type="button" class="ths-v06-btn ths-v06-gold" data-act="overlay-pick">＋ Фото / видео поверх кадра</button>
         <button type="button" class="ths-v06-btn" data-act="overlay-logo">🛡 Логотип THS</button>
-        <button type="button" class="ths-v06-btn" data-act="overlay-list">Слои и наложения</button>
+        <button type="button" class="ths-v06-btn" data-act="overlay-list">Слои и наложения</button><button type="button" class="ths-v06-btn" data-act="mark-list">Прожектор и указка</button>
         <button type="button" class="ths-v06-btn" data-act="captions">Субтитры SRT / текст</button>
         <button type="button" class="ths-v06-btn" data-act="templates">Шаблоны Reels / TikTok</button>
        </div>`);
@@ -889,7 +931,7 @@
       }
       const info = describeSaveStatus(lastSaveStatus || persistenceApi.getStatus?.());
       const canShareApi = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
-      const hasClips = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0 || titleClips(bridge.getState()).length>0 || overlays(bridge.getState()).length>0;
+      const hasClips = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0 || titleClips(bridge.getState()).length>0 || overlays(bridge.getState()).length>0 || marks(bridge.getState()).length>0;
 
       openSheet('Проект и ZIP (монтаж)', `
         <div class="ths-v06-info ${info.cls}" data-el="proj-status-text">${escapeHtml(info.full)}</div>
@@ -919,7 +961,7 @@
         zipBusy = busy;
         container.querySelectorAll('[data-el="sheet-body"] button').forEach(b => {
           if (b.dataset.act === 'proj-export-zip' || b.dataset.act === 'proj-share-zip') {
-            const empty = bridge.getState().timeline.clips.length === 0 && audioClips(bridge.getState()).length===0 && titleClips(bridge.getState()).length===0 && overlays(bridge.getState()).length===0;
+            const empty = bridge.getState().timeline.clips.length === 0 && audioClips(bridge.getState()).length===0 && titleClips(bridge.getState()).length===0 && overlays(bridge.getState()).length===0 && marks(bridge.getState()).length===0;
             b.disabled = busy || empty || (b.dataset.act === 'proj-share-zip' && !canShareApi);
           } else {
             b.disabled = busy;
@@ -1010,7 +1052,7 @@
         const file = ev.target.files?.[0];
         zipInput.value = '';
         if (!file) return;
-        const nonEmpty = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0 || titleClips(bridge.getState()).length>0 || overlays(bridge.getState()).length>0;
+        const nonEmpty = bridge.getState().timeline.clips.length > 0 || audioClips(bridge.getState()).length>0 || titleClips(bridge.getState()).length>0 || overlays(bridge.getState()).length>0 || marks(bridge.getState()).length>0;
         if (nonEmpty) {
           pendingZipFile = file;
           const box = q('[data-el="zip-confirm-box"]');
@@ -1045,7 +1087,7 @@
         ? (caps.preferredMime === 'video/mp4' ? 'MP4 (кодек выбирает браузер)' : 'MP4 (H.264 + AAC)')
         : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
 
-      openSheet('Экспорт видео (v1.1 тест)', `
+      openSheet('Экспорт видео (v1.2 тест)', `
         <div class="ths-v06-pill-grid" data-el="exp-res">
           <button type="button" class="ths-v06-choice active" data-res="720p">720p (быстрее)</button>
           <button type="button" class="ths-v06-choice" data-res="1080p">1080p (Full HD)</button>
@@ -1257,6 +1299,10 @@
         q('[data-el="overlay-file-input"]').click();
       } else if(act==='overlay-logo'){
         (async()=>{try{const r=await fetch('./assets/ths-shield.png');if(!r.ok)throw Error('Логотип не загружен');const blob=await r.blob();await addOverlay(new File([blob],'THS-щит.png',{type:'image/png'}),'logo')}catch(e){showToast(e.message)}})();
+      } else if(act==='mark-list'){
+        openMarkList();
+      } else if(['mark-spotlight','mark-pointer','mark-frame'].includes(act)){
+        openMarkEdit(null,act.slice(5));
       } else if(act==='overlay-list'){
         openOverlayList();
       } else if(act==='captions'){
@@ -1282,10 +1328,11 @@
       } else if(act==='visual'){
         openVisualSheet();
       } else if (act === 'new-montage') {
-        if((st.timeline.clips.length||audioClips(st).length||titleClips(st).length||overlays(st).length)&&!confirm('Создать новый пустой монтаж? Сохраните ZIP, если хотите оставить копию.'))return;
+        if((st.timeline.clips.length||audioClips(st).length||titleClips(st).length||overlays(st).length||marks(st).length)&&!confirm('Создать новый пустой монтаж? Сохраните ZIP, если хотите оставить копию.'))return;
         bridge.pause();
         if (typeof options.onNewMontage === 'function') options.onNewMontage();
         else {
+          for(const m of [...marks(st)])bridge.dispatch({type:'removeMark',id:m.id});
           for(const o of [...overlays(st)])bridge.dispatch({type:'removeOverlay',id:o.id});
           for(const t of [...titleClips(st)])bridge.dispatch({type:'removeTitle',id:t.id});
           for(const a of [...audioClips(st)])bridge.dispatch({type:'removeAudio',id:a.id});

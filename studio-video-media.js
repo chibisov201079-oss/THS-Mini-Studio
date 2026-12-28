@@ -108,6 +108,29 @@
    lines.push(line);
   }return lines;
  }
+ // Native Canvas paths: the same deterministic composition for preview and export.
+ function drawMarks(ctx,marks,w,h){
+  const colors={gold:'#f5ce72',white:'#ffffff',green:'#3ee3ab',red:'#ff6577'};
+  for(const m of marks){if(m.alpha<=0)continue;const x=m.x*w,y=m.y*h,base=Math.min(w,h),r=m.size*base,alpha=m.opacity*m.alpha;
+   ctx.save();try{
+    ctx.globalAlpha=alpha;ctx.strokeStyle=colors[m.color];ctx.fillStyle=colors[m.color];ctx.lineWidth=Math.max(2,base*.005);ctx.lineJoin='round';ctx.lineCap='round';
+    if(m.kind==='spotlight'){
+     ctx.fillStyle='#080b11';ctx.beginPath();ctx.rect(0,0,w,h);ctx.arc(x,y,r,0,Math.PI*2,true);ctx.fill('evenodd');
+     ctx.strokeStyle=colors[m.color];ctx.globalAlpha=m.alpha*.9;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.stroke();
+    }else if(m.kind==='frame'){
+     ctx.strokeRect(x-r,y-r*.62,r*2,r*1.24);
+    }else{
+     const len=r*m.pulse,dx=(x/w>.75?-1:1),dy=(y/h>.75?-1:1);
+     ctx.globalAlpha=alpha;ctx.shadowColor=colors[m.color];ctx.shadowBlur=Math.max(3,base*.018);
+     ctx.beginPath();ctx.arc(x,y,Math.max(3,base*.008),0,Math.PI*2);ctx.fill();
+     // Arrow tip is the chosen target. The glowing tail pulses toward it.
+     const tx=x+dx*len,ty=y+dy*len*.75,ax=tx-x,ay=ty-y,mag=Math.hypot(ax,ay),ux=ax/mag,uy=ay/mag,head=Math.max(8,base*.022);
+     ctx.beginPath();ctx.moveTo(tx,ty);ctx.lineTo(x+ux*head*.5,y+uy*head*.5);ctx.stroke();
+     ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+ux*head-uy*head*.55,y+uy*head+ux*head*.55);ctx.lineTo(x+ux*head+uy*head*.55,y+uy*head-ux*head*.55);ctx.closePath();ctx.fill();
+    }
+   }finally{ctx.restore()}
+  }
+ }
  function drawTitle(ctx,title,w,h,cache){
   if(title.alpha<=0)return;
   const base=Math.min(w,h),ratio={compact:.024,small:.032,medium:.044,large:.062}[title.size]||.044,maxWidth=w*.88;
@@ -267,6 +290,7 @@
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
    for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);drawVisual(V,ctx,p.source,w,h,p.layer)}finally{ctx.restore()}}
    for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity*(p.c.alpha??1);ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
+   if(V.markSamples)drawMarks(ctx,V.markSamples(layout,timeMs),w,h);
    if(V.titleSamples)for(const title of V.titleSamples(layout,timeMs))drawTitle(ctx,title,w,h,titleCache);
    if(showSafeArea&&audioDestination!=='stream'){
     ctx.save();ctx.strokeStyle='rgba(241,212,151,.55)';ctx.fillStyle='rgba(9,11,14,.28)';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);
@@ -282,5 +306,5 @@
   function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;if(overlaySlot){clearVideo(overlaySlot.v);overlaySlot=null}titleCache.clear();if(silence){try{silence.stop()}catch{}silence.disconnect()}silenceGain?.disconnect();ac?.close().catch(()=>{});canvas=null;ctx=null}
   return Object.freeze({attach,renderFrame,prime,startPlayback,stopPlayback,setSafeArea(v){showSafeArea=Boolean(v)},getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
  }
- return Object.freeze({createMediaStore,createRenderer,abortError});
+ return Object.freeze({createMediaStore,createRenderer,drawMarks,abortError});
 });
