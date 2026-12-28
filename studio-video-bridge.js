@@ -167,7 +167,19 @@
    finally{staged?.dispose()}
   }
   function dispose(){if(disposed)return;disposed=true;stopPlayback();exportAbort?.abort();renderer.dispose?.();media.dispose?.();imports.clear();listeners.clear()}
+  function replaceTimeline(nextTimeline){
+   available();
+   const next=V.normalize(nextTimeline);
+   for(const c of [...next.clips,...(next.audioClips||[]).map(a=>({...a,kind:'audio'})),...(next.overlayClips||[])]){
+    const m=imports.get(c.mediaId);if(!m||m.kind!==c.kind||m.durationMs!==c.sourceDurationMs)throw Error('Исходник не соответствует клипу');
+   }
+   finishGesture();if(same(timeline,next))return state();
+   remember(timeline);stopPlayback();install(next);status='seeking';publish();void frameAt(playheadMs);return state();
+  }
+  const waveformPeaks=(mediaId,bars=28)=>media.waveformPeaks?media.waveformPeaks(mediaId,bars):null;
+  const setSafeArea=enabled=>{available();renderer.setSafeArea?.(Boolean(enabled));return seek(playheadMs)};
   return Object.freeze({getState:state,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)},dispatch,select,seek,play,pause,
+   waveformPeaks,setSafeArea,replaceTimeline,
    importMedia,snapshotProject,restoreProject,exportCapabilities:()=>exporter.capabilities(),exportVideo,attachCanvas(canvas){renderer.attach(canvas);void frameAt(playheadMs)},dispose});
  }
  return Object.freeze({create});

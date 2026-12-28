@@ -49,13 +49,13 @@
     check(signal);if(disposed)throw abortError();
     const mediaId=restoreId||'media-'+(++serial)+'-'+Math.random().toString(36).slice(2,9);
     if(typeof mediaId!=='string'||!mediaId||records.has(mediaId))throw Error('Повтор ID медиа');
-    const item={...record,mediaId,name:file.name,url,file};records.set(mediaId,item);
+    const item={...record,mediaId,name:file.name,url,file};records.set(mediaId,item);peakCache.clear();
     const {kind,durationMs,width,height,poster}=item;return {mediaId,name:file.name,kind,durationMs,width,height,poster};
    }catch(e){URL.revokeObjectURL(url);throw e}finally{if(v)clearVideo(v);if(decodeContext?.close)decodeContext.close().catch(()=>{})}
   }
   function remove(id){const m=records.get(id);if(m){URL.revokeObjectURL(m.url);records.delete(id)}}
   function files(ids){return [...new Set(ids)].map(id=>{const r=records.get(id);if(!r)throw Error('Исходник отсутствует: '+id);return {mediaId:id,kind:r.kind,durationMs:r.durationMs,width:r.width,height:r.height,file:r.file}})}
-  function detach(){const list=[...records.values()];records.clear();return list}
+  function detach(){const list=[...records.values()];records.clear();peakCache.clear();return list}
   async function prepareRestore(entries,{signal}={}){
    check(signal);if(disposed)throw abortError();if(!Array.isArray(entries)||entries.length>128)throw Error('Неверный список исходников');
    const staged=createMediaStore(),metadata=[];let finished=false;
@@ -68,13 +68,21 @@
     }
     return {metadata,commit(){
      if(finished||disposed||signal?.aborted)throw abortError();
-     finished=true;const incoming=staged.detach();
+     finished=true;const incoming=staged.detach();peakCache.clear();
      for(const id of records.keys())remove(id);
      for(const r of incoming)records.set(r.mediaId,r);
     },dispose(){if(!finished){finished=true;staged.dispose()}}};
    }catch(e){staged.dispose();throw e}
   }
-  return Object.freeze({importMedia,get:id=>records.get(id),files,prepareRestore,detach,remove,dispose(){disposed=true;for(const id of records.keys())remove(id)}});
+  const peakCache=new Map();
+  function waveformPeaks(id,bars=32){
+   if(!Number.isSafeInteger(bars)||bars<1||bars>128)return null;const key=id+':'+bars;if(peakCache.has(key))return peakCache.get(key);
+   const buf=records.get(id)?.buffer;if(!buf||!buf.getChannelData)return null;
+   const ch=buf.getChannelData(0),step=Math.max(1,Math.floor(ch.length/bars)),peaks=[];
+   let max=0.001;for(let i=0;i<bars;i++){let p=0,s=i*step,e=Math.min(ch.length,s+step);for(let j=s;j<e;j+=Math.max(1,Math.floor((e-s)/24))){const a=Math.abs(ch[j]);if(a>p)p=a}peaks.push(p);if(p>max)max=p}
+   const norm=peaks.map(p=>+(Math.max(.08,p/max)).toFixed(3));peakCache.set(key,norm);return norm;
+  }
+  return Object.freeze({importMedia,get:id=>records.get(id),waveformPeaks,files,prepareRestore,detach,remove(id){peakCache.clear();return remove(id)},dispose(){disposed=true;peakCache.clear();for(const id of records.keys())remove(id)}});
  }
  function drawVisual(V,ctx,source,w,h,layer){
   const sw=source.videoWidth||source.naturalWidth,sh=source.videoHeight||source.naturalHeight;if(!sw||!sh)throw Error('Кадр не готов');
@@ -102,30 +110,35 @@
  }
  function drawTitle(ctx,title,w,h,cache){
   if(title.alpha<=0)return;
-  const base=Math.min(w,h),ratio={small:.042,medium:.057,large:.075}[title.size]||.057,maxWidth=w*.84;
+  const base=Math.min(w,h),ratio={compact:.024,small:.032,medium:.044,large:.062}[title.size]||.044,maxWidth=w*.88;
   let font=Math.max(12,Math.round(base*ratio)),lines,lineH;
   const setFont=()=>{ctx.font='700 '+font+'px system-ui, sans-serif';lineH=font*1.22;lines=wrapTitle(ctx,title.text,maxWidth)};
   ctx.save();
   try{
-   const key=JSON.stringify([title.id,title.text,title.size,w,h]);let metrics=cache.get(key);
+   const key=JSON.stringify([title.id,title.text,title.size,title.style,w,h]);let metrics=cache.get(key);
    if(!metrics){setFont();while((lines.length>6||lines.length*lineH>h*.34)&&font>Math.max(10,base*.027)){font--;setFont()}
     if(lines.length>6){lines=lines.slice(0,6);let tail=lines[5];while(tail&&ctx.measureText(tail+'…').width>maxWidth)tail=tail.slice(0,-1);lines[5]=tail+'…'}
-    const pad=font*.42,boxW=Math.min(w*.92,Math.max(...lines.map(l=>ctx.measureText(l).width),font)+pad*2),boxH=lines.length*lineH+pad*2;
+    const pad=font*(title.size==='compact'||title.style==='subtitle'?.34:.40),boxW=Math.min(w*.94,Math.max(...lines.map(l=>ctx.measureText(l).width),font)+pad*2),boxH=lines.length*lineH+pad*2;
     metrics={font,lines,lineH,pad,boxW,boxH};if(cache.size>=60)cache.delete(cache.keys().next().value);cache.set(key,metrics)
    }
    ({font,lines,lineH}=metrics);ctx.font='700 '+font+'px system-ui, sans-serif';const {pad,boxW,boxH}=metrics;
-   let center=title.position==='top'?h*.12+boxH/2:title.position==='center'?h/2:h*.83-boxH/2;
+   const bottomAnchor=(title.style==='subtitle'||title.size==='compact')?.80:.83;
+   let center=title.position==='top'?h*.10+boxH/2:title.position==='center'?h/2:h*bottomAnchor-boxH/2;
    center=Math.max(boxH/2,Math.min(h-boxH/2,center));const left=(w-boxW)/2,top=center-boxH/2;
-   ctx.globalAlpha=title.alpha;ctx.fillStyle=title.style==='ths'?'rgba(13,19,27,.86)':title.style==='subtitle'?'rgba(0,0,0,.72)':'rgba(0,0,0,.42)';
-   ctx.fillRect(left,top,boxW,boxH);
-   if(title.style==='ths'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,base*.003);ctx.strokeRect(left,top,boxW,boxH)}
+   const radius=Math.min(boxH/2,Math.max(6,font*.42));
+   const traceRounded=()=>{if(typeof ctx.roundRect==='function'){ctx.beginPath();ctx.roundRect(left,top,boxW,boxH,radius);return}ctx.beginPath();ctx.moveTo(left+radius,top);ctx.lineTo(left+boxW-radius,top);ctx.quadraticCurveTo(left+boxW,top,left+boxW,top+radius);ctx.lineTo(left+boxW,top+boxH-radius);ctx.quadraticCurveTo(left+boxW,top+boxH,left+boxW-radius,top+boxH);ctx.lineTo(left+radius,top+boxH);ctx.quadraticCurveTo(left,top+boxH,left,top+boxH-radius);ctx.lineTo(left,top+radius);ctx.quadraticCurveTo(left,top,left+radius,top);ctx.closePath()};
+   ctx.globalAlpha=title.alpha;
+   ctx.fillStyle=title.style==='ths'?'rgba(13,18,26,.88)':title.style==='subtitle'?'rgba(9,11,14,.78)':'rgba(9,11,14,.48)';
+   traceRounded();ctx.fill();
+   if(title.style==='ths'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1.2,base*.0028);traceRounded();ctx.stroke()}
+   else if(title.style==='subtitle'){ctx.strokeStyle='rgba(241,212,151,.26)';ctx.lineWidth=Math.max(1,base*.0016);traceRounded();ctx.stroke()}
    ctx.fillStyle=title.style==='ths'?'#f5dfa7':'#ffffff';ctx.textAlign='center';ctx.textBaseline='middle';
    for(let i=0;i<lines.length;i++)ctx.fillText(lines[i],w/2,top+pad+(i+.5)*lineH,maxWidth);
   }finally{ctx.restore()}
  }
  function createRenderer({timelineApi:V,media,audioDestination='speaker'}){
   let canvas=null,ctx=null,ac=null,dest=null,silence=null,silenceGain=null,activeToken=0,playing=false,disposed=false;const slots=[];
-  const LOOKAHEAD_MS=800;const titleCache=new Map();let overlaySlot=null;
+  const LOOKAHEAD_MS=800;const titleCache=new Map();let overlaySlot=null,showSafeArea=false;
   let audioSchedule=null;const extraAudio=[];
   function attach(target){if(!target||!target.getContext)throw Error('Canvas недоступен');canvas=target;ctx=target.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas 2D недоступен')}
   function mute(slot){if(slot.gain&&ac)slot.gain.gain.setValueAtTime(0,ac.currentTime);slot.v.muted=!slot.gain;slot.v.pause()}
@@ -253,14 +266,21 @@
    if(play&&playing)syncExtraAudio(layout,timeMs);else stopExtraAudio();
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
    for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);drawVisual(V,ctx,p.source,w,h,p.layer)}finally{ctx.restore()}}
-   for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity;ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
+   for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity*(p.c.alpha??1);ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
    if(V.titleSamples)for(const title of V.titleSamples(layout,timeMs))drawTitle(ctx,title,w,h,titleCache);
+   if(showSafeArea&&audioDestination!=='stream'){
+    ctx.save();ctx.strokeStyle='rgba(241,212,151,.55)';ctx.fillStyle='rgba(9,11,14,.28)';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);
+    const botH=h*.14,topH=h*.09,rightW=w*.15;
+    ctx.fillRect(0,0,w,topH);ctx.fillRect(0,h-botH,w,botH);ctx.fillRect(w-rightW,h*.36,rightW,h-h*.36-botH);
+    ctx.setLineDash([6,5]);ctx.strokeRect(1,topH,w-rightW-1,h-topH-botH);
+    ctx.restore();
+   }
    if(play&&playing){warmUpcoming(layout,timeMs,used);
     if(!overlayFrames.some(p=>p.slot)){const upcoming=(layout.overlayClips||[]).find(c=>c.kind==='video'&&c.startMs>timeMs&&c.startMs-timeMs<=LOOKAHEAD_MS);if(upcoming&&overlaySlot?.clipId!==upcoming.id){const s=assignOverlay(upcoming);void warmSlot(s,{clip:upcoming}).catch(()=>{})}}
    }
   }
   function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;if(overlaySlot){clearVideo(overlaySlot.v);overlaySlot=null}titleCache.clear();if(silence){try{silence.stop()}catch{}silence.disconnect()}silenceGain?.disconnect();ac?.close().catch(()=>{});canvas=null;ctx=null}
-  return Object.freeze({attach,renderFrame,prime,startPlayback,stopPlayback,getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
+  return Object.freeze({attach,renderFrame,prime,startPlayback,stopPlayback,setSafeArea(v){showSafeArea=Boolean(v)},getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
  }
  return Object.freeze({createMediaStore,createRenderer,abortError});
 });

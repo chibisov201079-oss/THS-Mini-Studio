@@ -22,7 +22,7 @@
   assert(c&&typeof c.id==='string'&&c.id.length>0&&typeof c.text==='string'&&c.text.trim()&&c.text.length<=LIMITS.MAX_TITLE_CHARS,'Введите текст титра (до 240 символов)');
   assert(integer(c.startMs)&&integer(c.endMs)&&c.startMs>=0&&c.endMs-c.startMs>=MIN&&c.endMs<=86400000,'Неверное время титра');
   const position=c.position??'bottom',style=c.style??'ths',size=c.size??'medium',fade=c.fade!==false;
-  assert(['top','center','bottom'].includes(position)&&['ths','white','subtitle'].includes(style)&&['small','medium','large'].includes(size),'Неверное оформление титра');
+  assert(['top','center','bottom'].includes(position)&&['ths','white','subtitle'].includes(style)&&['compact','small','medium','large'].includes(size),'Неверное оформление титра');
   return {id:c.id,text:c.text,startMs:c.startMs,endMs:c.endMs,position,style,size,fade};
  }
  function normalizeClip(c){
@@ -52,7 +52,7 @@
   const role=c.role??'audio';assert(['voice','audio'].includes(role),'Неверный тип аудио');
   const fadeInMs=c.fadeInMs??0,fadeOutMs=c.fadeOutMs??0,maxFade=Math.floor((outMs-inMs)/2);
   assert(integer(fadeInMs)&&integer(fadeOutMs)&&fadeInMs>=0&&fadeOutMs>=0&&fadeInMs<=maxFade&&fadeOutMs<=maxFade,'Плавность звука не может превышать половину дорожки');
-  return {id:c.id,mediaId:c.mediaId,sourceDurationMs,startMs,inMs,outMs,volume,muted:c.muted===true,role,...(fadeInMs?{fadeInMs}:{}),...(fadeOutMs?{fadeOutMs}:{})};
+  const ducking=c.ducking===false?false:undefined;return {id:c.id,mediaId:c.mediaId,sourceDurationMs,startMs,inMs,outMs,volume,muted:c.muted===true,role,...(fadeInMs?{fadeInMs}:{}),...(fadeOutMs?{fadeOutMs}:{}),...(ducking===false?{ducking:false}:{})};
  }
  function normalizeOverlay(c){
   assert(c&&typeof c.id==='string'&&c.id&&typeof c.mediaId==='string'&&c.mediaId&&['image','video'].includes(c.kind),'Неверное наложение');
@@ -61,7 +61,9 @@
   if(c.kind==='video')assert(integer(sourceDurationMs)&&outMs<=sourceDurationMs,'Наложение выходит за длину видео');else assert(outMs-inMs<=MAX_IMAGE_CLIP_MS,'Слишком длинное наложение');
   const scale=c.scale??.32,opacity=c.opacity??1,anchor=c.anchor??'top-right',role=c.role??'pip';
   assert(Number.isFinite(scale)&&scale>=.1&&scale<=.9&&Number.isFinite(opacity)&&opacity>=0&&opacity<=1&&OVERLAY_ANCHORS.includes(anchor)&&['pip','logo'].includes(role),'Неверный размер или позиция наложения');
-  return {id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs,startMs,inMs,outMs,scale,opacity,anchor,role};
+  const fadeInMs=c.fadeInMs??0,fadeOutMs=c.fadeOutMs??0,maxFade=Math.floor((outMs-inMs)/2);
+  assert(integer(fadeInMs)&&integer(fadeOutMs)&&fadeInMs>=0&&fadeOutMs>=0&&fadeInMs<=maxFade&&fadeOutMs<=maxFade,'Плавность наложения не может превышать половину длительности');
+  return {id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs,startMs,inMs,outMs,scale,opacity,anchor,role,...(fadeInMs?{fadeInMs}:{}),...(fadeOutMs?{fadeOutMs}:{})};
  }
  function normalize(raw){
   assert(raw?.version===1&&Array.isArray(raw.clips)&&raw.clips.length<=MAX_CLIPS,'Некорректный видеотаймлайн');
@@ -102,7 +104,14 @@
  function insertOverlay(raw,clip){const t=normalize(raw);return normalize({...t,overlayClips:[...(t.overlayClips||[]),clip]})}
  function updateOverlay(raw,id,patch){const t=normalize(raw),items=t.overlayClips||[],i=items.findIndex(c=>c.id===id);assert(i>=0,'Наложение не найдено');const c=items[i];items[i]=normalizeOverlay({...c,...patch,id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs:c.sourceDurationMs,role:c.role});return normalize({...t,overlayClips:items})}
  function removeOverlay(raw,id){const t=normalize(raw),items=t.overlayClips||[],i=items.findIndex(c=>c.id===id);assert(i>=0,'Наложение не найдено');items.splice(i,1);return normalize({...t,overlayClips:items})}
- function overlaySamples(L,timeMs){if(timeMs>=L.durationMs)return [];return (L.overlayClips||[]).filter(c=>timeMs>=c.startMs&&timeMs<c.startMs+c.outMs-c.inMs).map(c=>({...c,mediaTimeMs:c.kind==='image'?0:c.inMs+timeMs-c.startMs})).sort((a,b)=>Number(a.role==='logo')-Number(b.role==='logo'))}
+ function overlaySamples(L,timeMs){
+  if(timeMs>=L.durationMs)return [];
+  return (L.overlayClips||[]).filter(c=>timeMs>=c.startMs&&timeMs<c.startMs+c.outMs-c.inMs).map(c=>{
+   const len=c.outMs-c.inMs,local=timeMs-c.startMs,fi=c.fadeInMs||0,fo=c.fadeOutMs||0;
+   const alpha=Math.min(1,fi?local/fi:1,fo?(len-local)/fo:1);
+   return {...c,alpha:Math.max(0,Math.min(1,alpha)),mediaTimeMs:c.kind==='image'?0:c.inMs+local};
+  }).sort((a,b)=>Number(a.role==='logo')-Number(b.role==='logo'));
+ }
  function overlayRect(sw,sh,w,h,c){const maxW=w*c.scale,maxH=h*c.scale,k=Math.min(maxW/sw,maxH/sh),width=sw*k,height=sh*k,margin=Math.min(w,h)*.04;
   const x=c.anchor==='center'?(w-width)/2:c.anchor.endsWith('left')?margin:w-width-margin,y=c.anchor==='center'?(h-height)/2:c.anchor.startsWith('top')?margin:h-height-margin;
   return {x,y,width,height};
@@ -147,15 +156,40 @@
  function insertAudio(raw,clip){const t=normalize(raw);return normalize({...t,audioClips:[...(t.audioClips||[]),normalizeAudioClip(clip)]})}
  function updateAudio(raw,id,patch){const t=normalize(raw),audio=t.audioClips||[],i=audio.findIndex(c=>c.id===id);assert(i>=0,'Аудиоклип не найден');const c=audio[i];audio[i]=normalizeAudioClip({...c,...patch,id:c.id,mediaId:c.mediaId,sourceDurationMs:c.sourceDurationMs,role:c.role});return normalize({...t,audioClips:audio})}
  function removeAudio(raw,id){const t=normalize(raw),audio=t.audioClips||[],i=audio.findIndex(c=>c.id===id);assert(i>=0,'Аудиоклип не найден');audio.splice(i,1);return normalize({...t,audioClips:audio})}
+ const DUCK_FACTOR=.28,DUCK_ATTACK_MS=120,DUCK_RELEASE_MS=320;
+ function mergeVoiceRanges(clips,limitMs){
+  const raw=clips.filter(v=>v.role==='voice'&&!v.muted&&v.volume>0).map(v=>[Math.max(0,v.startMs),Math.min(limitMs,v.startMs+v.outMs-v.inMs)]).filter(([s,e])=>e>s).sort((a,b)=>a[0]-b[0]);
+  const merged=[];for(const r of raw){const prev=merged.at(-1);if(prev&&r[0]<=prev[1]+DUCK_ATTACK_MS+DUCK_RELEASE_MS)prev[1]=Math.max(prev[1],r[1]);else merged.push([...r])}
+  return merged;
+ }
+ function duckMultiplierAt(absMs,voiceRanges){
+  let m=1;for(const [vs,ve] of voiceRanges){
+   if(absMs>=vs&&absMs<=ve)return DUCK_FACTOR;
+   if(absMs>=vs-DUCK_ATTACK_MS&&absMs<vs)m=Math.min(m,1-(1-DUCK_FACTOR)*((absMs-(vs-DUCK_ATTACK_MS))/DUCK_ATTACK_MS));
+   else if(absMs>ve&&absMs<=ve+DUCK_RELEASE_MS)m=Math.min(m,DUCK_FACTOR+(1-DUCK_FACTOR)*((absMs-ve)/DUCK_RELEASE_MS));
+  }return m;
+ }
  function audioSegments(cachedLayout,timeMs){
-  assert(integer(timeMs)&&timeMs>=0,'Неверное время аудио');return (cachedLayout.audioClips||[]).flatMap(c=>{
+  assert(integer(timeMs)&&timeMs>=0,'Неверное время аудио');
+  const allClips=cachedLayout.audioClips||[],voiceRanges=mergeVoiceRanges(allClips,cachedLayout.durationMs);
+  return allClips.flatMap(c=>{
    const end=Math.min(cachedLayout.durationMs,c.startMs+c.outMs-c.inMs),start=Math.max(timeMs,c.startMs);
    if(c.muted||c.volume===0||start>=end)return [];
    const seg={id:c.id,mediaId:c.mediaId,delayMs:start-timeMs,offsetMs:c.inMs+start-c.startMs,durationMs:end-start,volume:c.volume};
-   if(c.fadeInMs||c.fadeOutMs){const len=c.outMs-c.inMs,inLen=c.fadeInMs||0,outLen=c.fadeOutMs||0,local=start-c.startMs,last=end-c.startMs;
-    const gain=x=>c.volume*Math.min(1,inLen?x/inLen:1,outLen?(len-x)/outLen:1);
-    const points=[local,...[inLen,len-outLen].filter(x=>x>local&&x<last),last].sort((a,b)=>a-b);
-    seg.gainPoints=[...new Set(points)].map(x=>({delayMs:x-local,value:gain(x)}))
+   const useDuck=c.role==='audio'&&c.ducking!==false&&voiceRanges.length>0;
+   if(c.fadeInMs||c.fadeOutMs||useDuck){
+    const len=c.outMs-c.inMs,inLen=c.fadeInMs||0,outLen=c.fadeOutMs||0,local=start-c.startMs,last=end-c.startMs;
+    const baseGain=x=>c.volume*Math.min(1,inLen?x/inLen:1,outLen?(len-x)/outLen:1);
+    const pts=[local,last];
+    if(inLen>local&&inLen<last)pts.push(inLen);
+    if(len-outLen>local&&len-outLen<last)pts.push(len-outLen);
+    if(useDuck)for(const [vs,ve] of voiceRanges){
+     for(const abs of [vs-DUCK_ATTACK_MS,vs,ve,ve+DUCK_RELEASE_MS]){
+      const lx=abs-c.startMs;if(lx>local&&lx<last)pts.push(lx);
+     }
+    }
+    const uniq=[...new Set(pts)].sort((a,b)=>a-b);
+    seg.gainPoints=uniq.map(x=>({delayMs:x-local,value:+(baseGain(x)*(useDuck?duckMultiplierAt(c.startMs+x,voiceRanges):1)).toFixed(4)}));
    }return [seg];
   });
  }
@@ -200,5 +234,20 @@
   else if(type==='slide-left'){a.translateX=-p;b.translateX=1-p;}
   return {kind:type,progress:p,layers,durationMs};
  }
- return Object.freeze({TYPES,LIMITS,VISUAL_MOTIONS,VISUAL_FITS,SPEEDS,FILTERS,OVERLAY_ANCHORS,empty,normalize,insert,remove,move,trim,split,transition,audio,insertAudio,updateAudio,removeAudio,audioSegments,setVisual,setSpeed,insertOverlay,updateOverlay,removeOverlay,overlaySamples,overlayRect,insertTitle,insertTitles,updateTitle,removeTitle,titleSamples,visualRect,layout,sampleAt,sampleLayoutAt});
+ // Preserve the actual voice timeline; fit still images evenly to its end.
+ // Do not trim video sources, reposition narration or cut existing titles/overlays.
+ function fitClipsToVoice(raw,{gapMs=350,tailMs=600}={}){
+  const t=normalize(raw);
+  assert(integer(gapMs)&&gapMs>=0&&gapMs<=3000&&integer(tailMs)&&tailMs>=0&&tailMs<=5000,'Неверные паузы автоподгона');
+  const voices=(t.audioClips||[]).filter(a=>a.role==='voice'&&!a.muted&&a.volume>0);
+  assert(t.clips.length>0&&voices.length>0,'Нужны и кадры, и голосовые дорожки');
+  assert(t.clips.every(c=>c.kind==='image'),'Автоподгон доступен для фотослайдов; видео обрезайте вручную');
+  const target=Math.max(...voices.map(v=>v.startMs+v.outMs-v.inMs+tailMs),...(t.titleClips||[]).map(c=>c.endMs),...(t.overlayClips||[]).map(c=>c.startMs+c.outMs-c.inMs));
+  const candidate=ms=>({...t,clips:t.clips.map(c=>({...c,inMs:0,outMs:ms}))});
+  assert(layout(candidate(MAX_IMAGE_CLIP_MS)).durationMs>=target,'Голос слишком длинный для этих слайдов');
+  let lo=MIN,hi=MAX_IMAGE_CLIP_MS;
+  while(lo<hi){const mid=Math.floor((lo+hi)/2);if(layout(candidate(mid)).durationMs>=target)hi=mid;else lo=mid+1}
+  return normalize(candidate(lo));
+ }
+ return Object.freeze({TYPES,LIMITS,VISUAL_MOTIONS,VISUAL_FITS,SPEEDS,FILTERS,OVERLAY_ANCHORS,empty,normalize,insert,remove,move,trim,split,transition,audio,insertAudio,updateAudio,removeAudio,audioSegments,fitClipsToVoice,setVisual,setSpeed,insertOverlay,updateOverlay,removeOverlay,overlaySamples,overlayRect,insertTitle,insertTitles,updateTitle,removeTitle,titleSamples,visualRect,layout,sampleAt,sampleLayoutAt});
 });

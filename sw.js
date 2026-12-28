@@ -9,7 +9,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'ths-mini-studio-app-';
-const CACHE_VERSION = 'v1.0.0-test';
+const CACHE_VERSION = 'v1.1.0-test';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const APP_SHELL = [

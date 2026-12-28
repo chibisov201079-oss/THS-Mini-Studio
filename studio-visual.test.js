@@ -23,7 +23,7 @@ test('bridge titles and visual settings undo independently',async()=>{
 });
 test('renderer draws transformed image before title and caches wrapping across frames',async()=>{
  const calls=[];let measures=0;
- const ctx={save(){},restore(){},translate(){},beginPath(){},rect(){},clip(){},fillRect(){},strokeRect(){calls.push('border')},measureText(s){measures++;return {width:s.length*8}},drawImage(...args){calls.push(['image',...args.slice(1)])},fillText(text){calls.push(['title',text])}};
+ const ctx={save(){},restore(){},translate(){},beginPath(){},roundRect(){},fill(){},stroke(){calls.push('border')},rect(){},clip(){},fillRect(){},strokeRect(){calls.push('border')},measureText(s){measures++;return {width:s.length*8}},drawImage(...args){calls.push(['image',...args.slice(1)])},fillText(text){calls.push(['title',text])}};
  const media={get:()=>({img:{naturalWidth:1600,naturalHeight:900}})},r=M.createRenderer({timelineApi:V,media});r.attach({width:360,height:640,getContext:()=>ctx});
  const L=V.layout(V.insertTitle(V.setVisual(scene(),'p',{motion:'zoom-in',fit:'contain'}),title));
  await r.renderFrame(L,1000);assert(calls[0][0]==='image');assert(calls.some(x=>Array.isArray(x)&&x[0]==='title'));const n=measures;await r.renderFrame(L,1500);assert.equal(measures,n);r.dispose();
