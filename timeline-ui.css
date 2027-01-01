@@ -707,3 +707,11 @@
 .ths-v12-mark-preview{display:block;max-width:100%;max-height:250px;width:auto;height:auto;margin:0 auto;border:1px solid #d4af6a;border-radius:8px;touch-action:none}
 
 .ths-v06-timeline-canvas.has-marks{--marks-h:33px}
+
+/* v1.4 responsive keyframe controls */
+.ths-v06-keyframes{margin:12px 0;padding:10px;border:1px solid #394554;border-radius:10px}
+.ths-v06-keyframes summary{cursor:pointer;font-weight:600;color:#f5d79b;margin-bottom:8px}
+.ths-v06-keyframe-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:10px 0;padding:9px;border:1px solid #394554;border-radius:9px}
+.ths-v06-keyframe-row strong{grid-column:1/-1;color:#f5d79b}
+.ths-v06-keyframe-row label{display:grid;gap:3px;font-size:12px;min-width:0}
+.ths-v06-keyframe-row input,.ths-v06-keyframe-row select{width:100%;min-width:0}

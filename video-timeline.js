@@ -7,8 +7,8 @@
  else root.ThsVideoTimeline=api;
 })(typeof globalThis!=='undefined'?globalThis:this,function(){
  'use strict';
- const TYPES=Object.freeze(['cut','dissolve','dip-black','slide-left']);
- const LIMITS=Object.freeze({MIN_CLIP_MS:100,MAX_CLIPS:100,MAX_TRANSITION_MS:2000,DEFAULT_TRANSITION_MS:400,MAX_IMAGE_CLIP_MS:600000,MAX_AUDIO_CLIPS:16,MAX_AUDIO_SOURCE_MS:300000,MAX_TITLES:30,MAX_TITLE_CHARS:240,MAX_OVERLAYS:12,MAX_MARKS:24});
+ const TYPES=Object.freeze(['cut','dissolve','dip-black','slide-left','slide-up','flip-x','flip-y','fold','zoom-punch']);
+ const LIMITS=Object.freeze({MIN_CLIP_MS:100,MAX_CLIPS:100,MAX_TRANSITION_MS:2000,DEFAULT_TRANSITION_MS:400,MAX_IMAGE_CLIP_MS:600000,MAX_AUDIO_CLIPS:16,MAX_AUDIO_SOURCE_MS:300000,MAX_TITLES:30,MAX_TITLE_CHARS:240,MAX_OVERLAYS:12,MAX_MARKS:24,MAX_KEYFRAMES:8});
  const {MIN_CLIP_MS:MIN,MAX_CLIPS,MAX_TRANSITION_MS:MAX_TRANSITION,DEFAULT_TRANSITION_MS,MAX_IMAGE_CLIP_MS}=LIMITS;
  const assert=(condition,message)=>{if(!condition)throw Error(message)};
  const integer=(x)=>Number.isSafeInteger(x);
@@ -17,7 +17,31 @@
  const SPEEDS=Object.freeze([.5,.75,1,1.25,1.5,2]);
  const FILTERS=Object.freeze(['none','warm','cool','mono','vivid']);
  const OVERLAY_ANCHORS=Object.freeze(['top-left','top-right','bottom-left','bottom-right','center']);
- function normalizeVisual(v){if(v==null)return null;const fit=v.fit??'cover',motion=v.motion??'none';assert(VISUAL_FITS.includes(fit)&&VISUAL_MOTIONS.includes(motion),'Неверный эффект кадра');const filter=v.filter??'none';assert(FILTERS.includes(filter),'Неверный цветовой эффект');return {fit,motion,...(filter==='none'?{}:{filter})}}
+ // Keyframes use a relative clip position; no frame-rate or playback-clock dependence.
+ const IDENTITY=Object.freeze({x:0,y:0,scale:1,rotation:0,opacity:1});
+ const EASINGS=Object.freeze(['linear','smooth','ease-out','ease-in']);
+ function normalizeKeyframes(frames){
+  if(frames==null)return undefined;
+  assert(Array.isArray(frames)&&frames.length>=2&&frames.length<=LIMITS.MAX_KEYFRAMES,'Нужно от 2 до 8 ключевых кадров');
+  const out=frames.map((f,i)=>{
+   assert(f&&typeof f==='object','Неверный ключевой кадр');
+   const at=f.at, x=f.x??0,y=f.y??0,scale=f.scale??1,rotation=f.rotation??0,opacity=f.opacity??1,easing=f.easing??'smooth';
+   assert(Number.isFinite(at)&&at>=0&&at<=1&&(!i||at>frames[i-1].at)&&[x,y].every(v=>Number.isFinite(v)&&Math.abs(v)<=1)&&Number.isFinite(scale)&&scale>=.1&&scale<=3&&Number.isFinite(rotation)&&Math.abs(rotation)<=360&&Number.isFinite(opacity)&&opacity>=0&&opacity<=1&&EASINGS.includes(easing),'Неверные параметры ключевого кадра');
+   return Object.freeze({at,x,y,scale,rotation,opacity,easing});
+  });
+  assert(out[0].at===0&&out.at(-1).at===1,'Первый ключевой кадр — 0%, последний — 100%');
+  return Object.freeze(out);
+ }
+ function motionAt(frames,p){
+  if(!frames?.length)return IDENTITY;
+  p=Math.max(0,Math.min(1,p));
+  if(p<=frames[0].at)return frames[0];
+  const j=frames.findIndex(f=>f.at>=p);if(j<0)return frames.at(-1);
+  const a=frames[j-1],b=frames[j],u=(p-a.at)/(b.at-a.at);
+  const q=b.easing==='linear'?u:b.easing==='ease-in'?u*u:b.easing==='ease-out'?1-(1-u)*(1-u):u*u*(3-2*u);
+  return Object.fromEntries(['x','y','scale','rotation','opacity'].map(k=>[k,a[k]+(b[k]-a[k])*q]));
+ }
+ function normalizeVisual(v){if(v==null)return null;const fit=v.fit??'cover',motion=v.motion??'none';assert(VISUAL_FITS.includes(fit)&&VISUAL_MOTIONS.includes(motion),'Неверный эффект кадра');const filter=v.filter??'none';assert(FILTERS.includes(filter),'Неверный цветовой эффект');const keyframes=normalizeKeyframes(v.keyframes),background=v.background??'black';assert(['black','cinematic'].includes(background),'Неверный фон кадра');return {fit,motion,...(filter==='none'?{}:{filter}),...(background==='black'?{}:{background}),...(keyframes?{keyframes}:{})}}
  function normalizeTitle(c){
   assert(c&&typeof c.id==='string'&&c.id.length>0&&typeof c.text==='string'&&c.text.trim()&&c.text.length<=LIMITS.MAX_TITLE_CHARS,'Введите текст титра (до 240 символов)');
   assert(integer(c.startMs)&&integer(c.endMs)&&c.startMs>=0&&c.endMs-c.startMs>=MIN&&c.endMs<=86400000,'Неверное время титра');
@@ -63,7 +87,7 @@
   assert(Number.isFinite(scale)&&scale>=.1&&scale<=.9&&Number.isFinite(opacity)&&opacity>=0&&opacity<=1&&OVERLAY_ANCHORS.includes(anchor)&&['pip','logo'].includes(role),'Неверный размер или позиция наложения');
   const fadeInMs=c.fadeInMs??0,fadeOutMs=c.fadeOutMs??0,maxFade=Math.floor((outMs-inMs)/2);
   assert(integer(fadeInMs)&&integer(fadeOutMs)&&fadeInMs>=0&&fadeOutMs>=0&&fadeInMs<=maxFade&&fadeOutMs<=maxFade,'Плавность наложения не может превышать половину длительности');
-  return {id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs,startMs,inMs,outMs,scale,opacity,anchor,role,...(fadeInMs?{fadeInMs}:{}),...(fadeOutMs?{fadeOutMs}:{})};
+  const keyframes=normalizeKeyframes(c.keyframes);return {id:c.id,mediaId:c.mediaId,kind:c.kind,sourceDurationMs,startMs,inMs,outMs,scale,opacity,anchor,role,...(fadeInMs?{fadeInMs}:{}),...(fadeOutMs?{fadeOutMs}:{}),...(keyframes?{keyframes}:{})};
  }
  function normalizeMark(c){
   assert(c&&typeof c.id==='string'&&c.id.length>0&&['spotlight','pointer','frame'].includes(c.kind),'Неверное выделение');
@@ -128,7 +152,7 @@
   return (L.overlayClips||[]).filter(c=>timeMs>=c.startMs&&timeMs<c.startMs+c.outMs-c.inMs).map(c=>{
    const len=c.outMs-c.inMs,local=timeMs-c.startMs,fi=c.fadeInMs||0,fo=c.fadeOutMs||0;
    const alpha=Math.min(1,fi?local/fi:1,fo?(len-local)/fo:1);
-   return {...c,alpha:Math.max(0,Math.min(1,alpha)),mediaTimeMs:c.kind==='image'?0:c.inMs+local};
+   return {...c,alpha:Math.max(0,Math.min(1,alpha)),mediaTimeMs:c.kind==='image'?0:c.inMs+local,...(c.keyframes?{motion:motionAt(c.keyframes,local/Math.max(1,len-1))}:{})};
   }).sort((a,b)=>Number(a.role==='logo')-Number(b.role==='logo'));
  }
  function overlayRect(sw,sh,w,h,c){const maxW=w*c.scale,maxH=h*c.scale,k=Math.min(maxW/sw,maxH/sh),width=sw*k,height=sh*k,margin=Math.min(w,h)*.04;
@@ -151,7 +175,7 @@
  }
  function visualRect(sw,sh,w,h,visual={},progress=0){
   assert([sw,sh,w,h].every(x=>Number.isFinite(x)&&x>0),'Неверные размеры кадра');
-  const fit=visual?.fit??'cover',motion=visual?.motion??'none',p=Math.max(0,Math.min(1,progress)),smooth=p*p*(3-2*p);
+  const fit=visual?.fit??'cover',motion=visual?.keyframes?'none':(visual?.motion??'none'),p=Math.max(0,Math.min(1,progress)),smooth=p*p*(3-2*p);
   const base=fit==='contain'?Math.min(w/sw,h/sh):Math.max(w/sw,h/sh);
   let zoom=1,dx=0,dy=0;
   if(motion==='zoom-in')zoom=1+.18*smooth;
@@ -251,6 +275,16 @@
    b.opacity=p;
   }else if(type==='dip-black'){a.opacity=Math.max(0,1-2*p);b.opacity=Math.max(0,2*p-1);}
   else if(type==='slide-left'){a.translateX=-p;b.translateX=1-p;}
+  else if(type==='slide-up'){const q=p*p*(3-2*p);a.translateY=-q;b.translateY=1-q;}
+  else if(type==='flip-x'||type==='flip-y'||type==='fold'){
+   const q=p*p*(3-2*p),outgoing=q<.5,axis=type==='flip-y'?'scaleY':'scaleX';
+   a.opacity=outgoing?1:0;b.opacity=outgoing?0:1;
+   const k=Math.max(.001,Math.abs(Math.cos(Math.PI*q)));
+   a[axis]=b[axis]=k;
+   if(type==='fold'){a.skewY=.28*(1-k);b.skewY=-.28*(1-k);}
+  }else if(type==='zoom-punch'){
+   const q=p*p*(3-2*p);a.scaleX=a.scaleY=1+.30*q;b.scaleX=b.scaleY=.72+.28*q;b.opacity=q;
+  }
   return {kind:type,progress:p,layers,durationMs};
  }
  // Preserve the actual voice timeline; fit still images evenly to its end.
@@ -268,5 +302,49 @@
   while(lo<hi){const mid=Math.floor((lo+hi)/2);if(layout(candidate(mid)).durationMs>=target)hi=mid;else lo=mid+1}
   return normalize(candidate(lo));
  }
- return Object.freeze({TYPES,LIMITS,VISUAL_MOTIONS,VISUAL_FITS,SPEEDS,FILTERS,OVERLAY_ANCHORS,empty,normalize,insert,remove,move,trim,split,transition,audio,insertAudio,updateAudio,removeAudio,audioSegments,fitClipsToVoice,setVisual,setSpeed,insertMark,updateMark,removeMark,markSamples,insertOverlay,updateOverlay,removeOverlay,overlaySamples,overlayRect,insertTitle,insertTitles,updateTitle,removeTitle,titleSamples,visualRect,layout,sampleAt,sampleLayoutAt});
+ // Templates never move existing timeline timestamps: extend previous source only
+ // when there is enough material and the resulting overlap exactly compensates.
+ function applyMotionTemplate(raw,style='pulse'){
+  assert(['pulse','clean'].includes(style),'Неизвестный стиль монтажа');
+  let t=normalize(raw);const motion=style==='pulse'?['zoom-in','pan-right','zoom-out','pan-up','pan-left']:['zoom-in','zoom-out','pan-left','pan-right'];
+  const transitions=style==='pulse'?['zoom-punch','flip-x','slide-up','fold','flip-y']:['dissolve','slide-left','dip-black'];
+  for(let i=0;i<t.clips.length;i++){
+   const c=t.clips[i];if(!c.visual){
+    const direction=i%2===0?1:-1;const k=style==='pulse'?(i===0?[{at:0,scale:.86,rotation:-5,opacity:1},{at:.22,scale:1.04,rotation:0,easing:'ease-out'},{at:1,scale:1.10,rotation:0}]:[{at:0,x:direction*.035,y:-.015,scale:.96,rotation:direction*2},{at:.20,x:0,y:0,scale:1.02,rotation:0,easing:'ease-out'},{at:1,x:-direction*.035,y:.02,scale:1.10,rotation:0}]):undefined;
+    t=setVisual(t,c.id,{fit:'contain',motion:motion[i%motion.length],background:'cinematic',...(k?{keyframes:k}:{})});
+   }
+   if(!i||t.clips[i].transition.type!=='cut')continue;
+   const original=layout(t),a=t.clips[i-1],b=t.clips[i],dur=Math.min(style==='pulse'?450:300,Math.floor(length(b)/2),Math.floor(length(a)/2));
+   if(dur<MIN)continue;
+   const newOut=a.outMs+Math.round(dur*(a.speed||1));
+   try{
+    let n=trim(t,a.id,a.inMs,newOut);n=transition(n,b.id,transitions[(i-1)%transitions.length],dur);
+    const l=layout(n);if(l.durationMs===original.durationMs&&l.items.every((it,j)=>it.startMs===original.items[j].startMs))t=n;
+   }catch{} // Full-length video source: preserve clip and cut.
+  }
+  return t;
+ }
+ // Beat-grid snapping changes only adjacent source out-points, keeping overall
+ // duration and every other existing cut fixed. No changes to music/voice/titles.
+ function snapToBeats(raw,beats,{maxShiftMs=350}={}){
+  let t=normalize(raw);assert(integer(maxShiftMs)&&maxShiftMs>=1&&maxShiftMs<=600,'Неверный допуск');
+  assert(Array.isArray(beats)&&beats.length<=2000&&beats.every((b,i)=>integer(b)&&b>=0&&(!i||b>beats[i-1])),'Неверная сетка ударов');
+  let moved=0,matched=0,skipped=0;
+  for(let i=1;i<t.clips.length;i++){
+   const l=layout(t),pos=l.items[i].startMs;
+   const near=beats.filter(b=>Math.abs(b-pos)<=maxShiftMs).sort((a,b)=>Math.abs(a-pos)-Math.abs(b-pos)||a-b);
+   if(!near.length){skipped++;continue}
+   const delta=near[0]-pos;if(Math.abs(delta)<=2){matched++;continue}
+   const a=t.clips[i-1],b=t.clips[i];
+   try{
+    let n=trim(t,a.id,a.inMs,a.outMs+Math.round(delta*(a.speed||1)));
+    n=trim(n,b.id,b.inMs,b.outMs-Math.round(delta*(b.speed||1)));
+    const nl=layout(n);
+    if(nl.durationMs!==l.durationMs||Math.abs(nl.items[i].startMs-near[0])>2||nl.items.some((it,j)=>j!==i&&it.startMs!==l.items[j].startMs)||length(n.clips[i-1])<300||length(n.clips[i])<300){skipped++;continue}
+    t=n;moved++;
+   }catch{skipped++}
+  }
+  return {timeline:t,moved,matched,skipped};
+ }
+ return Object.freeze({TYPES,LIMITS,VISUAL_MOTIONS,VISUAL_FITS,SPEEDS,FILTERS,OVERLAY_ANCHORS,EASINGS,motionAt,applyMotionTemplate,snapToBeats,empty,normalize,insert,remove,move,trim,split,transition,audio,insertAudio,updateAudio,removeAudio,audioSegments,fitClipsToVoice,setVisual,setSpeed,insertMark,updateMark,removeMark,markSamples,insertOverlay,updateOverlay,removeOverlay,overlaySamples,overlayRect,insertTitle,insertTitles,updateTitle,removeTitle,titleSamples,visualRect,layout,sampleAt,sampleLayoutAt});
 });

@@ -82,20 +82,48 @@
    let max=0.001;for(let i=0;i<bars;i++){let p=0,s=i*step,e=Math.min(ch.length,s+step);for(let j=s;j<e;j+=Math.max(1,Math.floor((e-s)/24))){const a=Math.abs(ch[j]);if(a>p)p=a}peaks.push(p);if(p>max)max=p}
    const norm=peaks.map(p=>+(Math.max(.08,p/max)).toFixed(3));peakCache.set(key,norm);return norm;
   }
-  return Object.freeze({importMedia,get:id=>records.get(id),waveformPeaks,files,prepareRestore,detach,remove(id){peakCache.clear();return remove(id)},dispose(){disposed=true;peakCache.clear();for(const id of records.keys())remove(id)}});
+  // Analysis only on request, maximum 120 seconds, no network or audio export.
+  // The library expects 44.1 kHz mono PCM; linearly resample from decoded data.
+  async function beatGrid(id,inMs,outMs){
+   const b=records.get(id)?.buffer;if(!b||typeof Worker==='undefined')throw Error('Анализ музыки недоступен в этом браузере');
+   const end=Math.min(outMs,inMs+120000,Math.floor(b.duration*1000));
+   if(!Number.isSafeInteger(inMs)||!Number.isSafeInteger(outMs)||inMs<0||end-inMs<3000)throw Error('Выберите минимум 3 секунды музыки');
+   const len=Math.floor((end-inMs)*44.1),pcm=new Float32Array(len),rate=b.sampleRate,channels=Array.from({length:b.numberOfChannels},(_,i)=>b.getChannelData(i));
+   for(let i=0;i<len;i++){const pos=inMs*rate/1000+i*rate/44100,j=Math.floor(pos),u=pos-j;let v=0;for(const c of channels)v+=(c[j]||0)*(1-u)+(c[j+1]||0)*u;pcm[i]=v/channels.length}
+   return new Promise((resolve,reject)=>{const w=new Worker('./studio-beat-worker.js?v=1.4');let timer;
+    const finish=(err,result)=>{clearTimeout(timer);w.terminate();err?reject(Error(err)):resolve({...result,analysedMs:end-inMs})};
+    w.onmessage=e=>e.data.error?finish(e.data.error):finish(null,e.data);w.onerror=e=>finish(e.message||'Ошибка анализа ритма');
+    timer=setTimeout(()=>finish('Анализ музыки занял слишком много времени'),45000);
+    w.postMessage({pcm:pcm.buffer},[pcm.buffer]);});
+  }
+  return Object.freeze({importMedia,get:id=>records.get(id),waveformPeaks,beatGrid,files,prepareRestore,detach,remove(id){peakCache.clear();return remove(id)},dispose(){disposed=true;peakCache.clear();for(const id of records.keys())remove(id)}});
+ }
+ function applyMotion(ctx,m,w,h,cx=w/2,cy=h/2){
+  if(!m)return;
+  ctx.globalAlpha*=m.opacity;
+  ctx.translate(cx+m.x*w,cy+m.y*h);ctx.rotate(m.rotation*Math.PI/180);ctx.scale(m.scale,m.scale);ctx.translate(-cx,-cy);
+ }
+ function transitionTransform(ctx,l,w,h){
+  if(l.translateY)ctx.translate(0,l.translateY*h);
+  if(l.scaleX!==undefined||l.scaleY!==undefined||l.skewY){
+   ctx.translate(w/2,h/2);if(l.skewY)ctx.transform(1,l.skewY,0,1,0,0);ctx.scale(l.scaleX??1,l.scaleY??1);ctx.translate(-w/2,-h/2);
+  }
  }
  function drawVisual(V,ctx,source,w,h,layer){
   const sw=source.videoWidth||source.naturalWidth,sh=source.videoHeight||source.naturalHeight;if(!sw||!sh)throw Error('Кадр не готов');
   const r=V.visualRect(sw,sh,w,h,layer.visual,layer.visualProgress);
   // Clip each layer to its own frame so large cover images cannot leak across slide transitions.
   if(ctx.beginPath&&ctx.rect&&ctx.clip){ctx.beginPath();ctx.rect(0,0,w,h);ctx.clip()}
-  if(layer.visual?.fit==='contain'){
+  if(layer.visual?.background==='cinematic'&&layer.visual?.fit==='contain'){
+   const grad=ctx.createLinearGradient(0,0,w,h);grad.addColorStop(0,'#1e292e');grad.addColorStop(.48,'#0b1117');grad.addColorStop(1,'#241e18');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);
+  }else if(layer.visual?.fit==='contain'){
    const x0=Math.max(0,Math.min(w,r.x)),x1=Math.max(0,Math.min(w,r.x+r.width)),y0=Math.max(0,Math.min(h,r.y)),y1=Math.max(0,Math.min(h,r.y+r.height));
    ctx.fillStyle='#000';if(y0>0)ctx.fillRect(0,0,w,y0);if(y1<h)ctx.fillRect(0,y1,w,h-y1);
    if(x0>0&&y1>y0)ctx.fillRect(0,y0,x0,y1-y0);if(x1<w&&y1>y0)ctx.fillRect(x1,y0,w-x1,y1-y0);
   }
   const presets={warm:'sepia(.22) saturate(1.18)',cool:'hue-rotate(12deg) saturate(.92)',mono:'grayscale(1)',vivid:'contrast(1.16) saturate(1.25)'};
   if(layer.visual?.filter&&layer.visual.filter!=='none'){if(typeof ctx.filter!=='string')throw Error('Цветокоррекция не поддерживается этим браузером');ctx.filter=presets[layer.visual.filter]||'none'}
+  if(layer.visual?.keyframes)applyMotion(ctx,V.motionAt(layer.visual.keyframes,layer.visualProgress),w,h);
   ctx.drawImage(source,r.x,r.y,r.width,r.height);
  }
  function wrapTitle(ctx,text,maxWidth){
@@ -288,8 +316,8 @@
    check(signal);if(token!==activeToken)throw abortError();
    if(play&&playing)syncExtraAudio(layout,timeMs);else stopExtraAudio();
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
-   for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);drawVisual(V,ctx,p.source,w,h,p.layer)}finally{ctx.restore()}}
-   for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity*(p.c.alpha??1);ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
+   for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);transitionTransform(ctx,p.layer,w,h);drawVisual(V,ctx,p.source,w,h,p.layer)}finally{ctx.restore()}}
+   for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity*(p.c.alpha??1);if(p.c.motion)applyMotion(ctx,p.c.motion,w,h,rect.x+rect.width/2,rect.y+rect.height/2);ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
    if(V.markSamples)drawMarks(ctx,V.markSamples(layout,timeMs),w,h);
    if(V.titleSamples)for(const title of V.titleSamples(layout,timeMs))drawTitle(ctx,title,w,h,titleCache);
    if(showSafeArea&&audioDestination!=='stream'){

@@ -14,14 +14,14 @@
     'cut': 'Cut (без перехода)',
     'dissolve': 'Растворение',
     'dip-black': 'Затемнение',
-    'slide-left': 'Сдвиг'
+    'slide-left': 'Сдвиг влево', 'slide-up':'Вылет вверх', 'flip-x':'Переворот X', 'flip-y':'Переворот Y', 'fold':'Складка', 'zoom-punch':'Зум-удар'
   });
 
   const TRANSITION_SHORT = Object.freeze({
     'cut': '|',
     'dissolve': '◐',
     'dip-black': '◑',
-    'slide-left': '⇄'
+    'slide-left': '⇄', 'slide-up':'⇧','flip-x':'↔','flip-y':'↕','fold':'◧','zoom-punch':'⤢'
   });
 
   const DEFAULT_IMAGE_MS = 3000;
@@ -150,6 +150,7 @@
               <button class="ths-v06-btn ths-v06-gold" data-act="add-audio" type="button">♪ Добавить звук</button>
               <button class="ths-v06-btn" data-act="record-voice" type="button">🎙 Записать голос</button>
               <button class="ths-v06-btn" data-act="audio-list" type="button">Дорожки <span data-el="audio-count">0</span></button>
+              <button class="ths-v06-btn" data-act="beat-sync" type="button" title="Синхронизация склеек с ударами музыки">♫ Под бит</button>
               <button class="ths-v06-btn" data-act="fit-voice" type="button" title="Подогнать длительность слайдов под голосовые дорожки">⏱ Под голос</button>
               <button class="ths-v06-btn ths-v06-gold" data-act="title-list" type="button">＋ Текст</button><button class="ths-v06-btn ths-v06-gold" data-act="mark-list" type="button">🎯 Выделение</button>
               <input data-el="audio-file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm" hidden>
@@ -696,6 +697,40 @@
     }
 
     const motionLabels={'none':'Без движения','zoom-in':'Плавное приближение','zoom-out':'Плавное отдаление','pan-left':'Панорама влево','pan-right':'Панорама вправо','pan-up':'Панорама вверх','pan-down':'Панорама вниз'};
+    function keyframePanel(frames){
+      return `<details class="ths-v06-keyframes" ${frames?'open':''}><summary>Ключевые кадры · анимация</summary>
+        <label><input type="checkbox" data-el="kf-enabled" ${frames?'checked':''}> Включить свою анимацию</label>
+        <div class="ths-v06-info">Время — % длительности клипа; X/Y — % экрана. Первые и последние кадры обязательны. Эффект виден и в экспорте.</div>
+        <div data-el="kf-rows"></div><button type="button" class="ths-v06-btn" data-el="kf-add">＋ Промежуточный кадр</button></details>`;
+    }
+    function initKeyframes(initial){
+      const host=q('[data-el="kf-rows"]'),enable=q('[data-el="kf-enabled"]'),add=q('[data-el="kf-add"]');
+      const defaults=[{at:0,x:0,y:0,scale:1,rotation:0,opacity:1},{at:1,x:0,y:0,scale:1.15,rotation:0,opacity:1}];
+      let frames=(initial||defaults).map(f=>({...f}));
+      function read(){
+        return [...host.children].map(row=>{
+          const n=k=>{const v=row.querySelector('[data-k="'+k+'"]').value;return v.trim()===''?NaN:Number(v)};
+          return {at:n('at')/100,x:n('x')/100,y:n('y')/100,scale:n('scale')/100,rotation:n('rotation'),opacity:n('opacity')/100,easing:row.querySelector('[data-k="easing"]').value};
+        });
+      }
+      function render(){
+        host.innerHTML=frames.map((f,i)=>{
+          const field=(k,label,val,min,max,step=1,locked=false)=>`<label>${label}<input data-k="${k}" type="number" min="${min}" max="${max}" step="${step}" value="${+val.toFixed(3)}" ${locked?'readonly':''}></label>`;
+          return `<div class="ths-v06-keyframe-row"><strong>Кадр ${i+1}</strong>
+            ${field('at','Время %',f.at*100,0,100,.1,i===0||i===frames.length-1)}${field('x','X %',f.x*100,-100,100)}${field('y','Y %',f.y*100,-100,100)}
+            ${field('scale','Масштаб %',f.scale*100,10,300)}${field('rotation','Поворот °',f.rotation,-360,360)}${field('opacity','Видимость %',f.opacity*100,0,100)}
+            <label>Плавность<select data-k="easing">${Object.entries({smooth:'Плавно',linear:'Линейно','ease-in':'Разгон','ease-out':'Замедление'}).map(([v,l])=>`<option value="${v}" ${(f.easing||'smooth')===v?'selected':''}>${l}</option>`).join('')}</select></label>
+            ${i>0&&i<frames.length-1?`<button type="button" class="ths-v06-btn" data-k-remove="${i}">Удалить кадр</button>`:''}</div>`;
+        }).join('');
+        host.querySelectorAll('[data-k-remove]').forEach(btn=>btn.onclick=()=>{frames=read();frames.splice(Number(btn.dataset.kRemove),1);render()});
+        add.disabled=frames.length>=8;
+      }
+      add.onclick=()=>{try{frames=read();let i=1;for(let j=2;j<frames.length;j++)if(frames[j].at-frames[j-1].at>frames[i].at-frames[i-1].at)i=j;
+        const at=(frames[i-1].at+frames[i].at)/2;if(!Number.isFinite(at))throw Error('Проверьте время ключевых кадров');
+        const f=timelineApi.motionAt(frames,at);frames.splice(i,0,{...f,at,easing:'smooth'});enable.checked=true;render();
+      }catch(e){showToast(e.message)}};
+      render();return ()=>enable.checked?read():undefined;
+    }
     function openVisualSheet(){
       bridge.pause();const item=getSelectedLayoutItem(bridge.getState());if(!item){showToast('Выберите фото или видео');return}
       const c=item.clip,current=c.visual||{fit:'cover',motion:'none'},filterSupport=typeof canvasEl.getContext('2d').filter==='string';
@@ -703,12 +738,15 @@
       openSheet('Эффекты, скорость и цвет',`
         <div class="ths-v06-info">Эффект будет виден в просмотре и в готовом видео. Исходник не изменяется.</div>
         <label class="ths-v06-label">Масштаб кадра <select class="ths-v06-select" data-el="visual-fit">${opts(['cover','contain'],current.fit,{cover:'Заполнить экран (с обрезкой)',contain:'Вписать полностью'})}</select></label>
+        <label class="ths-v06-label">Фон <select class="ths-v06-select" data-el="visual-bg">${opts(['black','cinematic'],current.background||'black',{black:'Чёрный',cinematic:'Градиент THS'})}</select></label>
         <label class="ths-v06-label">Движение <select class="ths-v06-select" data-el="visual-motion">${opts(Object.keys(motionLabels),current.motion,motionLabels)}</select></label>
         <label class="ths-v06-label">Цвет <select class="ths-v06-select" data-el="visual-filter" ${filterSupport?'':'disabled'}>${opts(['none','warm','cool','mono','vivid'],current.filter||'none',{none:'Оригинал',warm:'Тёплый',cool:'Холодный',mono:'Чёрно-белый',vivid:'Контраст и насыщенность'})}</select></label>
         ${c.kind==='video'?`<label class="ths-v06-label">Скорость <select class="ths-v06-select" data-el="visual-speed">${[.5,.75,1,1.25,1.5,2].map(v=>`<option value="${v}" ${v===(c.speed||1)?'selected':''}>${v}×</option>`).join('')}</select></label>`:''}
+        ${keyframePanel(current.keyframes)}
         <div class="ths-v06-field-row"><button class="ths-v06-btn ths-v06-gold" type="button" data-act="visual-apply">Применить</button><button class="ths-v06-btn" type="button" data-act="visual-reset">Сбросить</button></div>
       `);
-      q('[data-act="visual-apply"]').onclick=()=>{try{const visual={fit:q('[data-el="visual-fit"]').value,motion:q('[data-el="visual-motion"]').value,filter:filterSupport?q('[data-el="visual-filter"]').value:'none'},speed=c.kind==='video'?Number(q('[data-el="visual-speed"]').value):undefined;
+      const collectKeyframes=initKeyframes(current.keyframes);
+      q('[data-act="visual-apply"]').onclick=()=>{try{const visual={fit:q('[data-el="visual-fit"]').value,motion:q('[data-el="visual-motion"]').value,filter:filterSupport?q('[data-el="visual-filter"]').value:'none',background:q('[data-el="visual-bg"]').value,keyframes:collectKeyframes()},speed=c.kind==='video'?Number(q('[data-el="visual-speed"]').value):undefined;
        let t=timelineApi.setVisual(bridge.getState().timeline,c.id,visual);if(speed!==undefined)t=timelineApi.setSpeed(t,c.id,speed);
        const st=bridge.dispatch({type:'clipSettings',id:c.id,visual,speed});const current=st.layout.items.find(x=>x.clip.id===c.id);closeSheet();bridge.seek(Math.min(current.endMs-1,current.startMs+Math.floor((current.endMs-current.startMs)/2)));showToast('Настройки кадра применены')}catch(e){showToast(e.message)}};
       q('[data-act="visual-reset"]').onclick=()=>{bridge.dispatch({type:'clipSettings',id:c.id,visual:null,speed:c.kind==='video'?1:undefined});closeSheet();showToast('Эффект сброшен')};
@@ -886,9 +924,11 @@
        <label class="ths-v06-label">Размер, % <input type="range" data-el="ov-scale" min="10" max="90" value="${Math.round(a.scale*100)}"></label>
        <label class="ths-v06-label">Непрозрачность, % <input type="range" data-el="ov-alpha" min="0" max="100" value="${Math.round(a.opacity*100)}"></label>
        <div class="ths-v06-field-row"><label class="ths-v06-label">Появление слоя, с<input type="number" min="0" step=".1" data-el="ov-fade-in" value="${(a.fadeInMs||0)/1000}"></label><label class="ths-v06-label">Исчезновение, с<input type="number" min="0" step=".1" data-el="ov-fade-out" value="${(a.fadeOutMs||0)/1000}"></label></div>
+       ${keyframePanel(a.keyframes)}
        <div class="ths-v06-field-row"><button class="ths-v06-btn ths-v06-gold" type="button" data-act="ov-apply">Применить</button><button class="ths-v06-btn ths-v06-danger" type="button" data-act="ov-remove">Удалить</button></div>`);
+      const collectKeyframes=initKeyframes(a.keyframes);
       q('[data-act="ov-apply"]').onclick=()=>{try{const val=s=>q(s).value.trim()===''?NaN:Math.round(Number(q(s).value)*1000);
-       const patch={startMs:val('[data-el="ov-start"]'),inMs:val('[data-el="ov-in"]'),outMs:val('[data-el="ov-out"]'),anchor:q('[data-el="ov-anchor"]').value,scale:Number(q('[data-el="ov-scale"]').value)/100,opacity:Number(q('[data-el="ov-alpha"]').value)/100,fadeInMs:val('[data-el="ov-fade-in"]'),fadeOutMs:val('[data-el="ov-fade-out"]')};
+       const patch={startMs:val('[data-el="ov-start"]'),inMs:val('[data-el="ov-in"]'),outMs:val('[data-el="ov-out"]'),anchor:q('[data-el="ov-anchor"]').value,scale:Number(q('[data-el="ov-scale"]').value)/100,opacity:Number(q('[data-el="ov-alpha"]').value)/100,fadeInMs:val('[data-el="ov-fade-in"]'),fadeOutMs:val('[data-el="ov-fade-out"]'),keyframes:collectKeyframes()};
        timelineApi.updateOverlay(bridge.getState().timeline,id,patch);bridge.dispatch({type:'updateOverlay',id,patch});closeSheet();bridge.seek(Math.min(st.layout.durationMs-1,patch.startMs+Math.floor((patch.outMs-patch.inMs)/2)));showToast('Слой обновлён')}catch(e){showToast(e.message)}};
       q('[data-act="ov-remove"]').onclick=()=>{bridge.dispatch({type:'removeOverlay',id});closeSheet();showToast('Слой удалён')};
     }
@@ -896,17 +936,49 @@
       bridge.pause();if(!bridge.getState().layout.durationMs){showToast('Добавьте фото или видео');return}
       openSheet('Шаблоны соцсетей',`
        <label class="ths-v06-label">Формат<select class="ths-v06-select" data-el="template-aspect"><option value="9:16">Reels / TikTok / Shorts · 9:16</option><option value="4:5">Instagram · 4:5</option><option value="1:1">Квадрат · 1:1</option><option value="16:9">YouTube · 16:9</option></select></label>
+       <label class="ths-v06-label">Стиль монтажа<select data-el="template-motion" class="ths-v06-select"><option value="pulse">THS Pulse · динамичный хук, перевороты, зум</option><option value="clean">THS Clean · плавные движения и склейки</option><option value="original">Только формат и титры</option></select></label>
+       <label class="ths-v06-label">Текст хука (первые секунды)<input type="text" maxlength="100" data-el="template-hook" placeholder="Терминал в одном касании"></label>
        <label><input type="checkbox" data-el="template-titles" checked> Фирменный заголовок + финал THS (если нет титров)</label>
-       <div class="ths-v06-info">Фото без настроек получат плавное приближение и «Вписать». Ваш звук, исходники и существующие титры сохраняются.</div>
+       <div class="ths-v06-info">Динамика применяется к кадрам без ручных настроек. Переходы добавляются там, где хватает исходника; тайминг, звук и существующие титры сохраняются.</div>
        <button type="button" class="ths-v06-btn ths-v06-gold" data-act="template-apply">Применить шаблон</button>`);
       q('[data-act="template-apply"]').onclick=()=>{try{const st=bridge.getState(),L=st.layout.durationMs,aspect=q('[data-el="template-aspect"]').value,titles=[];
        if(q('[data-el="template-titles"]').checked&&!titleClips(st).length){
-        titles.push({id:nextClipId(),text:'THE HARMONY SYSTEMS',startMs:0,endMs:Math.min(L,2200),position:'top',style:'ths',size:'medium',fade:true});
+        titles.push({id:nextClipId(),text:q('[data-el="template-hook"]').value.trim()||'THE HARMONY SYSTEMS',startMs:0,endMs:Math.min(L,2200),position:'top',style:'ths',size:'medium',fade:true});
         if(L>=2000)titles.push({id:nextClipId(),text:'Главное, не упусти главное',startMs:Math.max(0,L-2000),endMs:L,position:'bottom',style:'ths',size:'medium',fade:true});
        }
-       if(titles.length)timelineApi.insertTitles(st.timeline,titles);bridge.dispatch({type:'applyTemplate',titles});
+       const style=q('[data-el="template-motion"]').value;let next=style==='original'?st.timeline:timelineApi.applyMotionTemplate(st.timeline,style);if(titles.length)next=timelineApi.insertTitles(next,titles);bridge.replaceTimeline(next);
        uiState.aspect=aspect;q('[data-el="aspect"]').value=aspect;options.onAspectChange?.(aspect,canvasEl);closeSheet();showToast('Шаблон применён')
       }catch(e){showToast(e.message)}};
+    }
+    function openBeatSync(){
+      bridge.pause();const st=bridge.getState(),tracks=audioClips(st).filter(a=>a.role==='audio'&&!a.muted&&a.volume>0);
+      if(st.timeline.clips.length<2||!tracks.length){showToast('Добавьте минимум два клипа и музыкальную дорожку');return}
+      openSheet('Монтаж под музыку',`
+       <label class="ths-v06-label">Музыка<select class="ths-v06-select" data-el="beat-track">${tracks.map(a=>`<option value="${escapeHtml(a.id)}">${escapeHtml(uiState.mediaMeta.get(a.mediaId)?.name||'Звуковая дорожка')}</option>`).join('')}</select></label>
+       <div class="ths-v06-info">Анализ до 120 секунд выполняется на устройстве. Начала переходов сдвигаются к ближайшим ударам (до 0,35 с). Общая длительность не меняется. Звук и титры остаются на своих местах. Видео без запаса исходника может быть пропущено.</div>
+       <div class="ths-v06-field-row"><label>Ручной BPM (необязательно)<input data-el="beat-bpm" type="number" min="40" max="240" placeholder="120"></label><label>Сдвиг сетки, мс<input data-el="beat-phase" type="number" min="0" max="1500" value="0"></label></div>
+       <div class="ths-v06-info" data-el="beat-result" role="status">Сначала проанализируйте музыку или задайте BPM.</div>
+       <div class="ths-v06-field-row"><button class="ths-v06-btn" type="button" data-el="beat-analyse">Рассчитать</button><button class="ths-v06-btn ths-v06-gold" type="button" data-el="beat-apply" disabled>Применить</button></div>`);
+      const status=q('[data-el="beat-result"]'),analyse=q('[data-el="beat-analyse"]'),apply=q('[data-el="beat-apply"]');let plan=null,base=null;
+      const invalidate=()=>{plan=null;apply.disabled=true;status.textContent='Рассчитайте новую сетку.'};
+      const track=q('[data-el="beat-track"]'),manual=q('[data-el="beat-bpm"]'),phase=q('[data-el="beat-phase"]');
+      [track,manual,phase].forEach(el=>el.oninput=invalidate);
+      analyse.onclick=async()=>{plan=null;apply.disabled=true;analyse.disabled=true;track.disabled=manual.disabled=phase.disabled=true;status.textContent='Анализ ритма…';
+        try{const state=bridge.getState();base=JSON.stringify(state.timeline);const a=tracks.find(x=>x.id===track.value);if(!a)throw Error('Выберите музыку');
+         const limit=Math.min(a.outMs,a.inMs+Math.max(0,state.layout.durationMs-a.startMs));if(limit-a.inMs<3000)throw Error('В ролике должно звучать минимум 3 секунды выбранной музыки');
+         let result;if(manual.value.trim()){
+          const bpm=Number(manual.value),offset=Number(phase.value);if(!Number.isFinite(bpm)||bpm<40||bpm>240||!Number.isFinite(offset)||offset<0||offset>1500)throw Error('Проверьте BPM и сдвиг');
+          const beats=[];for(let m=offset;m<=limit-a.inMs;m+=60000/bpm)beats.push(Math.round(m));
+          result={bpm,beats,analysedMs:limit-a.inMs};
+         }else result=await bridge.beatGrid(a.mediaId,a.inMs,limit);
+         if(q('[data-el="beat-result"]')!==status||q('[data-el="sheet-backdrop"]').hidden)return;
+         if(JSON.stringify(bridge.getState().timeline)!==base)throw Error('Монтаж изменился; рассчитайте повторно');
+         const beats=[...new Set(result.beats.map(x=>x+a.startMs))].sort((a,b)=>a-b);
+         plan=timelineApi.snapToBeats(state.timeline,beats);
+         status.textContent=`≈ ${result.bpm} BPM · сдвигов: ${plan.moved}, уже в ритме: ${plan.matched}, пропущено: ${plan.skipped}. Анализ: ${Math.round(result.analysedMs/1000)} с.`;
+         apply.disabled=plan.moved===0;
+        }catch(e){status.textContent=e.message||String(e)}finally{analyse.disabled=false;track.disabled=manual.disabled=phase.disabled=false}};
+      apply.onclick=()=>{try{if(!plan||JSON.stringify(bridge.getState().timeline)!==base)throw Error('Монтаж изменился; рассчитайте повторно');bridge.replaceTimeline(plan.timeline);closeSheet();showToast('Склейки подогнаны под музыку. Можно отменить одним Undo.')}catch(e){showToast(e.message)}};
     }
     function openCaptionTools(){
       bridge.pause();const st=bridge.getState(),L=st.layout.durationMs;if(!L){showToast('Сначала добавьте видеоряд');return}
@@ -1084,10 +1156,10 @@
       let resolution = '720p';
       let fps = 30;
       const formatLabel = caps.mp4Supported
-        ? (caps.preferredMime === 'video/mp4' ? 'MP4 (кодек выбирает браузер)' : 'MP4 (H.264 + AAC)')
+        ? 'MP4 (кодек выбирает браузер; не проверен)'
         : (caps.webmSupported ? 'WebM (альтернативный кодек браузера)' : 'Честный видеоэкспорт не поддерживается в этом браузере');
 
-      openSheet('Экспорт видео (v1.3 тест)', `
+      openSheet('Экспорт видео (v1.4 тест)', `
         <div class="ths-v06-pill-grid" data-el="exp-res">
           <button type="button" class="ths-v06-choice active" data-res="720p">720p (быстрее)</button>
           <button type="button" class="ths-v06-choice" data-res="1080p">1080p (Full HD)</button>
@@ -1323,6 +1395,8 @@
         if(btn){btn.setAttribute('aria-pressed',String(next));btn.classList.toggle('is-active',next)}
         bridge.setSafeArea?.(next);
         showToast(next?'Безопасные зоны Reels/TikTok: ВКЛ':'Безопасные зоны: ВЫКЛ');
+      } else if(act==='beat-sync'){
+        openBeatSync();
       } else if(act==='fit-voice'){
         try{
           const st=bridge.getState();

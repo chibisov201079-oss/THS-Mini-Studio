@@ -182,7 +182,7 @@
   const waveformPeaks=(mediaId,bars=28)=>media.waveformPeaks?media.waveformPeaks(mediaId,bars):null;
   const setSafeArea=enabled=>{available();renderer.setSafeArea?.(Boolean(enabled));return seek(playheadMs)};
   return Object.freeze({getState:state,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)},dispatch,select,seek,play,pause,
-   waveformPeaks,setSafeArea,replaceTimeline,
+   waveformPeaks,beatGrid:(id,inMs,outMs)=>media.beatGrid?media.beatGrid(id,inMs,outMs):Promise.reject(Error('Анализ музыки недоступен')),setSafeArea,replaceTimeline,
    importMedia,snapshotProject,restoreProject,exportCapabilities:()=>exporter.capabilities(),exportVideo,attachCanvas(canvas){renderer.attach(canvas);void frameAt(playheadMs)},dispose});
  }
  return Object.freeze({create});
