@@ -715,3 +715,347 @@
 .ths-v06-keyframe-row strong{grid-column:1/-1;color:#f5d79b}
 .ths-v06-keyframe-row label{display:grid;gap:3px;font-size:12px;min-width:0}
 .ths-v06-keyframe-row input,.ths-v06-keyframe-row select{width:100%;min-width:0}
+
+/* ==========================================================================
+   THS Mini Studio v1.4 PRO — Studio Polish, Scrollable Sheets & Visual Motion
+   ========================================================================== */
+
+.ths-v06-shell {
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+.ths-v06-topbar,
+.ths-v06-preview-card,
+.ths-v06-sheet {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.ths-v06-canvas {
+  cursor: pointer;
+}
+
+/* Fix: Sheets must stay inside viewport on mobile & desktop with sticky header */
+.ths-v06-sheet {
+  max-height: calc(100dvh - 20px);
+  overflow: hidden;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+.ths-v06-sheet-head {
+  flex-shrink: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(212, 175, 106, 0.16);
+}
+.ths-v06-sheet-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+
+/* Unified dark-obsidian styling for ALL inputs & selects inside sheets */
+.ths-v06-sheet input[type="text"],
+.ths-v06-sheet input[type="number"],
+.ths-v06-sheet select {
+  background: #0B1017;
+  color: var(--text-main);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 140ms ease;
+}
+.ths-v06-sheet input[type="text"]:focus,
+.ths-v06-sheet input[type="number"]:focus,
+.ths-v06-sheet select:focus {
+  border-color: var(--gold);
+}
+.ths-v06-sheet input[readonly] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ths-v06-sheet input[type="checkbox"] {
+  accent-color: var(--gold);
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
+
+/* Keyframe Studio: Live Canvas + Presets + Tabs */
+.ths-v06-keyframes {
+  margin: 4px 0;
+  padding: 10px;
+  background: rgba(11, 16, 23, 0.65);
+  border: 1px solid rgba(212, 175, 106, 0.28);
+  border-radius: 12px;
+}
+.ths-v06-keyframes summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--gold-light);
+  margin-bottom: 8px;
+  list-style: none;
+}
+.ths-v14-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-main);
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.ths-v14-kf-preset-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  scrollbar-width: thin;
+}
+.ths-v14-preset-chip {
+  flex: 0 0 auto;
+  border: 1px solid rgba(212, 175, 106, 0.34);
+  background: rgba(23, 32, 48, 0.9);
+  color: var(--gold-light);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.ths-v14-preset-chip:hover {
+  background: rgba(212, 175, 106, 0.18);
+  border-color: var(--gold-light);
+}
+.ths-v14-kf-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: #070b10;
+  border: 1px solid rgba(212, 175, 106, 0.24);
+  border-radius: 10px;
+}
+.ths-v14-kf-canvas {
+  width: 162px;
+  height: 202px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 106, 0.45);
+  touch-action: none;
+  cursor: grab;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+}
+.ths-v14-kf-canvas:active { cursor: grabbing; }
+.ths-v14-kf-scrubber {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ths-v14-kf-scrubber input[type="range"] {
+  flex: 1;
+  accent-color: var(--gold);
+}
+.ths-v14-kf-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  text-align: center;
+}
+.ths-v14-kf-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+.ths-v14-kf-tab {
+  flex: 0 0 auto;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ths-v14-kf-tab span {
+  font-family: var(--font-mono);
+  opacity: 0.8;
+  margin-left: 3px;
+}
+.ths-v14-kf-tab.active {
+  border-color: var(--gold-light);
+  background: rgba(212, 175, 106, 0.18);
+  color: var(--gold-light);
+}
+.ths-v06-keyframe-row {
+  display: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0 10px;
+  padding: 10px;
+  background: rgba(17, 24, 39, 0.82);
+  border: 1px solid rgba(212, 175, 106, 0.24);
+  border-radius: 10px;
+}
+.ths-v06-keyframe-row.is-active {
+  display: grid;
+}
+
+/* Transition Live Preview Canvas */
+.ths-v14-tr-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  background: #070b10;
+  border: 1px solid rgba(212, 175, 106, 0.26);
+  border-radius: 12px;
+}
+.ths-v14-tr-canvas {
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 175, 106, 0.42);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+.ths-v14-tr-preview-meta {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--gold-light);
+  font-weight: 600;
+}
+.ths-v14-tr-ico {
+  display: inline-block;
+  width: 18px;
+  text-align: center;
+  color: var(--gold-light);
+}
+
+/* Keyframe diamonds directly on timeline clips */
+.ths-v14-clip-kf-bar {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 3px;
+  height: 8px;
+  pointer-events: none;
+}
+.ths-v14-kf-dot {
+  position: absolute;
+  top: 1px;
+  width: 6px;
+  height: 6px;
+  background: var(--gold-light);
+  border: 1px solid #0B1017;
+  transform: translateX(-50%) rotate(45deg);
+  box-shadow: 0 0 6px rgba(245, 223, 167, 0.8);
+}
+
+/* Beat Grid Ticks on Timeline Ruler + BPM Pill */
+.ths-v14-beat-tick {
+  position: absolute;
+  top: 14px;
+  bottom: 0;
+  width: 2px;
+  background: rgba(245, 223, 167, 0.65);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.ths-v14-beat-pill {
+  border-color: rgba(245, 223, 167, 0.55);
+  background: rgba(212, 175, 106, 0.16);
+  color: var(--gold-light);
+  font-family: var(--font-mono);
+}
+
+/* Export Progress Bar */
+.ths-v14-progress-track {
+  width: 100%;
+  height: 7px;
+  margin-top: 8px;
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.ths-v14-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--gold), var(--gold-light));
+  border-radius: 999px;
+  transition: width 160ms ease;
+}
+
+/* Drag-and-Drop Overlay */
+.ths-v14-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(11, 16, 23, 0.84);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: none;
+}
+.ths-v14-drop-card {
+  border: 2px dashed var(--gold-light);
+  border-radius: 18px;
+  padding: 28px 32px;
+  background: rgba(17, 24, 39, 0.92);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+}
+.ths-v14-drop-card strong {
+  color: var(--gold-light);
+  font-size: 16px;
+}
+.ths-v14-drop-card span {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+/* Keyboard Shortcuts Modal */
+.ths-v14-shortcuts-grid {
+  display: grid;
+  gap: 7px;
+}
+.ths-v14-shortcuts-grid > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  background: rgba(11, 16, 23, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.ths-v14-shortcuts-grid kbd {
+  background: var(--bg-elevated);
+  border: 1px solid rgba(212, 175, 106, 0.4);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gold-light);
+}
+
+.ths-v14-batch-warning{border:1px solid #b48745;background:#2b2216;padding:10px;border-radius:9px}
+.ths-v14-batch-warning .ths-v06-field-row{margin-top:10px;flex-wrap:wrap}

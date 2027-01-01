@@ -110,7 +110,7 @@
   }
  }
  function drawVisual(V,ctx,source,w,h,layer){
-  const sw=source.videoWidth||source.naturalWidth,sh=source.videoHeight||source.naturalHeight;if(!sw||!sh)throw Error('Кадр не готов');
+  const sw=source.videoWidth||source.naturalWidth||source.width,sh=source.videoHeight||source.naturalHeight||source.height;if(!sw||!sh)throw Error('Кадр не готов');
   const r=V.visualRect(sw,sh,w,h,layer.visual,layer.visualProgress);
   // Clip each layer to its own frame so large cover images cannot leak across slide transitions.
   if(ctx.beginPath&&ctx.rect&&ctx.clip){ctx.beginPath();ctx.rect(0,0,w,h);ctx.clip()}
@@ -125,6 +125,10 @@
   if(layer.visual?.filter&&layer.visual.filter!=='none'){if(typeof ctx.filter!=='string')throw Error('Цветокоррекция не поддерживается этим браузером');ctx.filter=presets[layer.visual.filter]||'none'}
   if(layer.visual?.keyframes)applyMotion(ctx,V.motionAt(layer.visual.keyframes,layer.visualProgress),w,h);
   ctx.drawImage(source,r.x,r.y,r.width,r.height);
+ }
+ // Same layer composition for project preview, export, and transition thumbnails.
+ function drawFrameLayer(V,ctx,source,w,h,layer){
+  ctx.save();try{ctx.globalAlpha=layer.opacity;ctx.translate(layer.translateX*w,0);transitionTransform(ctx,layer,w,h);drawVisual(V,ctx,source,w,h,layer)}finally{ctx.restore()}
  }
  function wrapTitle(ctx,text,maxWidth){
   const lines=[];for(const para of text.split('\n')){
@@ -316,7 +320,7 @@
    check(signal);if(token!==activeToken)throw abortError();
    if(play&&playing)syncExtraAudio(layout,timeMs);else stopExtraAudio();
    const w=canvas.width,h=canvas.height;ctx.globalAlpha=1;ctx.fillStyle='#000';ctx.fillRect(0,0,w,h);
-   for(const p of prepared){ctx.save();try{ctx.globalAlpha=p.layer.opacity;ctx.translate(p.layer.translateX*w,0);transitionTransform(ctx,p.layer,w,h);drawVisual(V,ctx,p.source,w,h,p.layer)}finally{ctx.restore()}}
+   for(const p of prepared)drawFrameLayer(V,ctx,p.source,w,h,p.layer);
    for(const p of overlayFrames){const sw=p.source.videoWidth||p.source.naturalWidth,sh=p.source.videoHeight||p.source.naturalHeight;if(!sw||!sh)throw Error('Кадр наложения не готов');const rect=V.overlayRect(sw,sh,w,h,p.c);ctx.save();try{ctx.globalAlpha=p.c.opacity*(p.c.alpha??1);if(p.c.motion)applyMotion(ctx,p.c.motion,w,h,rect.x+rect.width/2,rect.y+rect.height/2);ctx.drawImage(p.source,rect.x,rect.y,rect.width,rect.height);if(p.c.role==='pip'){ctx.strokeStyle='#d4af6a';ctx.lineWidth=Math.max(1,Math.min(w,h)*.002);ctx.strokeRect?.(rect.x,rect.y,rect.width,rect.height)}}finally{ctx.restore()}}
    if(V.markSamples)drawMarks(ctx,V.markSamples(layout,timeMs),w,h);
    if(V.titleSamples)for(const title of V.titleSamples(layout,timeMs))drawTitle(ctx,title,w,h,titleCache);
@@ -334,5 +338,5 @@
   function dispose(){if(disposed)return;disposed=true;stopPlayback();for(const s of slots){clearVideo(s.v);s.source?.disconnect();s.gain?.disconnect()}slots.length=0;if(overlaySlot){clearVideo(overlaySlot.v);overlaySlot=null}titleCache.clear();if(silence){try{silence.stop()}catch{}silence.disconnect()}silenceGain?.disconnect();ac?.close().catch(()=>{});canvas=null;ctx=null}
   return Object.freeze({attach,renderFrame,prime,startPlayback,stopPlayback,setSafeArea(v){showSafeArea=Boolean(v)},getAudioStream:()=>audioDestination==='stream'?dest?.stream:null,dispose});
  }
- return Object.freeze({createMediaStore,createRenderer,drawMarks,abortError});
+ return Object.freeze({createMediaStore,createRenderer,drawMarks,drawFrameLayer,abortError});
 });

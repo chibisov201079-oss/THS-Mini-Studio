@@ -24,6 +24,123 @@
     'slide-left': '⇄', 'slide-up':'⇧','flip-x':'↔','flip-y':'↕','fold':'◧','zoom-punch':'⤢'
   });
 
+  const KEYFRAME_PRESETS = Object.freeze([
+    {
+      id: 'zoom-hook',
+      label: '⚡ Зум-хук',
+      frames: [
+        { at: 0, x: 0, y: 0, scale: 0.86, rotation: -4, opacity: 1, easing: 'smooth' },
+        { at: 0.24, x: 0, y: 0, scale: 1.05, rotation: 0, opacity: 1, easing: 'ease-out' },
+        { at: 1, x: 0, y: 0, scale: 1.12, rotation: 0, opacity: 1, easing: 'smooth' }
+      ]
+    },
+    {
+      id: 'push-in',
+      label: '🔍 Наезд',
+      frames: [
+        { at: 0, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, easing: 'smooth' },
+        { at: 1, x: 0, y: 0, scale: 1.22, rotation: 0, opacity: 1, easing: 'ease-out' }
+      ]
+    },
+    {
+      id: 'pull-out',
+      label: '🔭 Отъезд',
+      frames: [
+        { at: 0, x: 0, y: 0, scale: 1.22, rotation: 0, opacity: 1, easing: 'smooth' },
+        { at: 1, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, easing: 'ease-out' }
+      ]
+    },
+    {
+      id: 'fly-left',
+      label: '➡ Влёт слева',
+      frames: [
+        { at: 0, x: -0.22, y: 0, scale: 0.96, rotation: -2, opacity: 0.2, easing: 'smooth' },
+        { at: 0.25, x: 0, y: 0, scale: 1.02, rotation: 0, opacity: 1, easing: 'ease-out' },
+        { at: 1, x: 0.03, y: 0, scale: 1.06, rotation: 0, opacity: 1, easing: 'smooth' }
+      ]
+    },
+    {
+      id: 'fly-up',
+      label: '⬆ Влёт снизу',
+      frames: [
+        { at: 0, x: 0, y: 0.22, scale: 0.94, rotation: 0, opacity: 0.2, easing: 'smooth' },
+        { at: 0.25, x: 0, y: 0, scale: 1.02, rotation: 0, opacity: 1, easing: 'ease-out' },
+        { at: 1, x: 0, y: -0.02, scale: 1.06, rotation: 0, opacity: 1, easing: 'smooth' }
+      ]
+    },
+    {
+      id: 'tilt-zoom',
+      label: '🌀 Поворот + зум',
+      frames: [
+        { at: 0, x: -0.03, y: -0.02, scale: 0.92, rotation: -6, opacity: 1, easing: 'smooth' },
+        { at: 0.5, x: 0, y: 0, scale: 1.08, rotation: 2, opacity: 1, easing: 'smooth' },
+        { at: 1, x: 0.03, y: 0.02, scale: 1.16, rotation: 0, opacity: 1, easing: 'ease-out' }
+      ]
+    },
+    {
+      id: 'soft-fade',
+      label: '✨ Плавный вход',
+      frames: [
+        { at: 0, x: 0, y: 0.04, scale: 0.97, rotation: 0, opacity: 0, easing: 'smooth' },
+        { at: 0.22, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, easing: 'ease-out' },
+        { at: 1, x: 0, y: 0, scale: 1.05, rotation: 0, opacity: 1, easing: 'smooth' }
+      ]
+    }
+  ]);
+
+  // The original audio timing/trim defines the validity of a computed beat grid.
+  function beatSourceKey(state,trackId){
+    const a=(state.timeline.audioClips||[]).find(c=>c.id===trackId&&c.role==='audio'&&!c.muted&&c.volume>0);
+    if(!a)return null;
+    const limit=Math.min(a.outMs,a.inMs+Math.max(0,state.layout.durationMs-a.startMs));
+    return JSON.stringify([a.id,a.mediaId,a.startMs,a.inMs,a.outMs,limit]);
+  }
+  function transitionPreviewLayout(V,previous,next,type,durationMs){
+    if(!previous||!next)throw Error('Для перехода нужны два клипа');
+    return V.layout(V.normalize({version:1,clips:[previous,{...next,transition:{type,durationMs:type==='cut'?0:durationMs}}]}));
+  }
+  function transitionPreviewFrame(V,L,elapsedMs,holdMs=550){
+    const incoming=L.items[1],d=incoming.transitionDurationMs,boundary=incoming.startMs;
+    const cycle=holdMs*2+d,elapsed=((elapsedMs%cycle)+cycle)%cycle;
+    const t=elapsed<holdMs?Math.max(0,boundary-1):elapsed<holdMs+d?boundary+Math.floor(elapsed-holdMs):Math.min(L.durationMs-1,boundary+d);
+    return V.sampleLayoutAt(L,Math.min(L.durationMs-1,t));
+  }
+  // Preserve all positions if possible by changing only still-image lengths.
+  // Never extend or trim video sources automatically. Otherwise return a plan
+  // which requires an explicit confirmation when timestamps would change.
+  function planBatchTransitions(V,raw,type,durationMs){
+    const original=V.normalize(raw),before=V.layout(original);
+    let next=original;
+    for(let i=1;i<next.clips.length;i++)next=V.transition(next,next.clips[i].id,type,durationMs);
+    const after=V.layout(next),sameTiming=(L)=>L.durationMs===before.durationMs&&L.items.every((it,i)=>it.startMs===before.items[i].startMs);
+    let preserved= sameTiming(after)?next:null;
+    if(!preserved){
+      try{
+        let candidate=next,following=before.items.at(-1).endMs-before.items.at(-1).startMs;
+        for(let i=candidate.clips.length-2;i>=0;i--){
+          const clip=candidate.clips[i],item=before.items[i],delta=before.items[i+1].startMs-item.startMs;
+          const cap=type==='cut'?0:Math.min(durationMs,Math.floor(following/2));
+          const target=delta+Math.min(cap,delta);
+          const existing=item.endMs-item.startMs;
+          if(target!==existing){
+            if(clip.kind!=='image')throw Error('Требуется изменение видео');
+            candidate=V.trim(candidate,clip.id,clip.inMs,clip.inMs+target);
+          }
+          following=target;
+        }
+        if(sameTiming(V.layout(candidate)))preserved=candidate;
+      }catch(_){} // One of the real clips cannot be changed safely.
+    }
+    const newEnd=after.durationMs,oldEnd=before.durationMs;
+    const tails=(items,end)=>items.filter(c=>Math.min(oldEnd,end(c))>Math.min(newEnd,end(c))&&c.startMs<oldEnd).length;
+    return {next,preserved,oldEnd,newEnd,changedTiming:!sameTiming(after),tails:{
+      titles:tails(original.titleClips||[],c=>c.endMs),
+      audio:tails(original.audioClips||[],c=>c.startMs+c.outMs-c.inMs),
+      marks:tails(original.markClips||[],c=>c.endMs),
+      overlays:tails(original.overlayClips||[],c=>c.startMs+c.outMs-c.inMs)
+    }};
+  }
+
   const DEFAULT_IMAGE_MS = 3000;
 
   function fmtTime(ms) {
@@ -66,8 +183,11 @@
       exportJob: null,
       lastExport: null,
       mediaMeta: new Map(), // mediaId -> { name, kind, posterUrl }
-      dragPreviewClip: null // { id, inMs, outMs } during active handle drag
+      dragPreviewClip: null, // { id, inMs, outMs } during active handle drag
+      beatGrid: null, // { bpm, beats, trackId, sourceKey }
+      beatRevision: 0
     };
+    let sheetCleanup = null;
 
     const posterUrls = new Map();
     let toastTimer = null;
@@ -85,7 +205,7 @@
           <div class="ths-v06-brand-group">
             <div class="ths-v06-brand">
               <span class="ths-v06-dot"></span>
-              <span>THS v1.3 тест</span>
+              <span>THS Studio v1.4.2</span>
             </div>
             <div class="ths-v06-tabs" role="tablist">
               <button class="ths-v06-tab active" data-tab="montage" type="button">Монтаж</button>
@@ -151,6 +271,7 @@
               <button class="ths-v06-btn" data-act="record-voice" type="button">🎙 Записать голос</button>
               <button class="ths-v06-btn" data-act="audio-list" type="button">Дорожки <span data-el="audio-count">0</span></button>
               <button class="ths-v06-btn" data-act="beat-sync" type="button" title="Синхронизация склеек с ударами музыки">♫ Под бит</button>
+              <button class="ths-v06-btn ths-v14-beat-pill" data-act="clear-beats" data-el="beat-pill" type="button" hidden title="Скрыть сетку битов на таймлайне"></button>
               <button class="ths-v06-btn" data-act="fit-voice" type="button" title="Подогнать длительность слайдов под голосовые дорожки">⏱ Под голос</button>
               <button class="ths-v06-btn ths-v06-gold" data-act="title-list" type="button">＋ Текст</button><button class="ths-v06-btn ths-v06-gold" data-act="mark-list" type="button">🎯 Выделение</button>
               <input data-el="audio-file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm" hidden>
@@ -199,6 +320,13 @@
         </div>
       </div>
 
+      <div class="ths-v14-drop-overlay" data-el="drop-overlay" hidden>
+        <div class="ths-v14-drop-card">
+          <strong>Перетащите медиа в THS Mini Studio</strong>
+          <span>Видео, фото или музыка будут добавлены локально</span>
+        </div>
+      </div>
+
       <div class="ths-v06-toast" data-el="toast" hidden></div>
     `;
 
@@ -220,13 +348,17 @@
 
     function cancelVoice(){voiceAbort?.abort();voiceAbort=null;voiceSession=null;clearInterval(voiceTimer);voiceTimer=null}
     function openSheet(title, html) {
+      if (typeof sheetCleanup === 'function') { try { sheetCleanup(); } catch (_) {} sheetCleanup = null; }
       if(voiceAbort)cancelVoice();
       q('[data-el="sheet-title"]').textContent = title;
       q('[data-el="sheet-body"]').innerHTML = html;
       q('[data-el="sheet-backdrop"]').hidden = false;
+      const bodyEl = q('[data-el="sheet-body"]');
+      if (bodyEl) bodyEl.scrollTop = 0;
     }
 
     function closeSheet() {
+      if (typeof sheetCleanup === 'function') { try { sheetCleanup(); } catch (_) {} sheetCleanup = null; }
       if(voiceAbort)cancelVoice();
       q('[data-el="sheet-backdrop"]').hidden = true;
     }
@@ -295,7 +427,10 @@
         const frame = timelineApi.sampleLayoutAt(st.layout, sampleTime);
         if (frame.kind === 'single') {
           const l = frame.layers[0];
-          q('[data-el="hud-mode"]').textContent = `${l.id} · ${(l.sourceMs / 1000).toFixed(2)}с`;
+          const clipMeta = uiState.mediaMeta.get(l.mediaId);
+          const rawName = clipMeta?.name || l.id;
+          const shortName = rawName.length > 22 ? rawName.slice(0, 20) + '…' : rawName;
+          q('[data-el="hud-mode"]').textContent = `${shortName} · ${(l.sourceMs / 1000).toFixed(2)}с`;
           q('[data-el="hud-gain"]').textContent = `Звук: ${Math.round(l.gain * 100)}%`;
         } else if (frame.kind === 'end') {
           q('[data-el="hud-mode"]').textContent = 'Конец';
@@ -322,7 +457,20 @@
       const widthPx = Math.max(320, Math.ceil((durMs / 1000) * uiState.pxPerSec) + 80);
       tlCanvas.style.width = `${widthPx}px`;
 
-      const newGeometryKey = [st.timelineRevision, st.selectedClipId, uiState.pxPerSec, mediaRev].join('|');
+      if(uiState.beatGrid&&uiState.beatGrid.sourceKey!==beatSourceKey(st,uiState.beatGrid.trackId)){
+        uiState.beatGrid=null;uiState.beatRevision++;
+      }
+      const beatKey = uiState.beatGrid ? String(uiState.beatRevision) : '';
+      const newGeometryKey = [st.timelineRevision, st.selectedClipId, uiState.pxPerSec, mediaRev, beatKey].join('|');
+      const beatPill = q('[data-el="beat-pill"]');
+      if (beatPill) {
+        if (uiState.beatGrid) {
+          beatPill.hidden = false;
+          beatPill.textContent = `♫ ${uiState.beatGrid.bpm} BPM ✕`;
+        } else {
+          beatPill.hidden = true;
+        }
+      }
       if (geometryKey !== newGeometryKey) {
       geometryKey = newGeometryKey;
       // Ruler ticks: adaptive interval prevents thousands of elements.
@@ -335,6 +483,15 @@
         tick.style.left = `${s * uiState.pxPerSec}px`;
         tick.textContent = `${s}s`;
         ruler.appendChild(tick);
+      }
+      if (uiState.beatGrid?.beats?.length) {
+        for (const bMs of uiState.beatGrid.beats) {
+          if (bMs < 0 || bMs > durMs) continue;
+          const bt = document.createElement('div');
+          bt.className = 'ths-v14-beat-tick';
+          bt.style.left = `${(bMs / 1000) * uiState.pxPerSec}px`;
+          ruler.appendChild(bt);
+        }
       }
 
       // Clips & Transition pills
@@ -363,16 +520,22 @@
           ? `0.0–${lenSec}с`
           : `${(c.inMs / 1000).toFixed(1)}–${(c.outMs / 1000).toFixed(1)}с`;
 
+        const kfs = c.visual?.keyframes;
+        const kfBadge = kfs?.length ? ` · ◆${kfs.length}` : '';
+        const kfBar = kfs?.length
+          ? `<div class="ths-v14-clip-kf-bar" title="Ключевые кадры: ${kfs.length}">${kfs.map(f => `<span class="ths-v14-kf-dot" style="left:${Math.max(4, Math.min(96, f.at * 100))}%"></span>`).join('')}</div>`
+          : '';
         el.innerHTML = `
           <div class="ths-v06-handle left" data-edge="in" title="Обрезать начало">‹</div>
           <div class="ths-v06-clip-head">
             <span class="ths-v06-clip-title">${escapeHtml(meta?.name || c.id)}</span>
-            <span class="ths-v06-clip-badge">${lenSec}с${c.speed?' · '+c.speed+'×':''}</span>
+            <span class="ths-v06-clip-badge">${lenSec}с${c.speed?' · '+c.speed+'×':''}${kfBadge}</span>
           </div>
           <div class="ths-v06-clip-meta">
             <span>${rangeLabel}</span>
             <span>${muteTag}</span>
           </div>
+          ${kfBar}
           <div class="ths-v06-handle right" data-edge="out" title="Обрезать конец">›</div>
         `;
 
@@ -431,8 +594,18 @@
       for(const m of mark){const el=document.createElement('button');el.type='button';el.className='ths-v06-mark-clip';el.style.left=(m.startMs/1000*uiState.pxPerSec)+'px';el.style.width=Math.max(38,(m.endMs-m.startMs)/1000*uiState.pxPerSec)+'px';el.textContent=markName(m.kind);el.onclick=()=>openMarkEdit(m.id);markLane.append(el)}
       }
       // Playhead & timecode
-      q('[data-el="playhead"]').style.left = `${(st.playheadMs / 1000) * uiState.pxPerSec}px`;
+      const playheadPx = (st.playheadMs / 1000) * uiState.pxPerSec;
+      q('[data-el="playhead"]').style.left = `${playheadPx}px`;
       q('[data-el="timecode"]').innerHTML = `${fmtTime(st.playheadMs)} <span>/ ${fmtTime(st.layout.durationMs)}</span>`;
+      if (st.status === 'playing') {
+        const scroller = q('[data-el="timeline-scroll"]');
+        if (scroller && scroller.clientWidth > 0) {
+          const margin = Math.min(60, scroller.clientWidth * 0.2);
+          if (playheadPx > scroller.scrollLeft + scroller.clientWidth - margin || playheadPx < scroller.scrollLeft + 10) {
+            scroller.scrollLeft = Math.max(0, playheadPx - scroller.clientWidth * 0.35);
+          }
+        }
+      }
 
       // Controls enable/disable
       const selItem = getSelectedLayoutItem(st);
@@ -523,51 +696,87 @@
     });
 
     function openTransitionSheet(clipId) {
-      const st = bridge.getState();
-      const item = st.layout.items.find(x => x.clip.id === clipId);
-      if (!item) return;
-      let curType = item.clip.transition.type;
-      let curDur = curType === 'cut' ? LIMITS.DEFAULT_TRANSITION_MS : item.clip.transition.durationMs;
-      const clampedInfo = (curType !== 'cut' && item.transitionDurationMs < item.clip.transition.durationMs)
-        ? `Запрошено ${(item.clip.transition.durationMs / 1000).toFixed(2)}с → фактическое перекрытие ${(item.transitionDurationMs / 1000).toFixed(2)}с (ограничено половиной длины соседнего клипа).`
-        : `По умолчанию ${(LIMITS.DEFAULT_TRANSITION_MS / 1000).toFixed(2)}с. Фактическое перекрытие не превышает половину каждого соседнего клипа.`;
-
+      bridge.pause();
+      const st = bridge.getState(),idx=st.layout.items.findIndex(x=>x.clip.id===clipId);
+      const item=st.layout.items[idx],prevItem=st.layout.items[idx-1];
+      if(!item||!prevItem)return;
+      let curType=item.clip.transition.type,curDur=curType==='cut'?LIMITS.DEFAULT_TRANSITION_MS:item.clip.transition.durationMs;
+      const ratio=canvasEl.width/canvasEl.height,pw=ratio>=1?280:Math.round(280*ratio),ph=ratio>=1?Math.round(280/ratio):280;
       openSheet('Переход между клипами', `
-        <div class="ths-v06-pill-grid" data-el="tr-types">
-          ${TYPES.map(t => `
-            <button type="button" class="ths-v06-choice ${t === curType ? 'active' : ''}" data-type="${t}">
-              ${TRANSITION_LABELS[t] || t}
-            </button>
-          `).join('')}
+        <div class="ths-v14-tr-preview-wrap">
+          <canvas class="ths-v14-tr-canvas" data-el="tr-preview" width="${pw}" height="${ph}"></canvas>
+          <div class="ths-v14-tr-preview-meta"><span data-el="tr-preview-label"></span><span class="ths-v06-mono" data-el="tr-preview-dur"></span></div>
+          <div class="ths-v06-info">Предпросмотр на миниатюрах A/B: общий композитор, настоящий формат и эффективная длительность. Без воспроизведения видео, звука и титров.</div>
         </div>
-        <div class="ths-v06-field-row">
-          <label>Длительность</label>
-          <input type="range" data-el="tr-dur" min="${LIMITS.MIN_CLIP_MS}" max="${LIMITS.MAX_TRANSITION_MS}" step="50" value="${curDur}" ${curType === 'cut' ? 'disabled' : ''}>
-          <span data-el="tr-dur-val" class="ths-v06-mono">${(curDur / 1000).toFixed(2)}с</span>
+        <div class="ths-v06-pill-grid ths-v14-tr-grid" data-el="tr-types">
+          ${TYPES.map(t=>`<button type="button" class="ths-v06-choice ${t===curType?'active':''}" data-type="${t}"><span class="ths-v14-tr-ico">${TRANSITION_SHORT[t]||'•'}</span> ${TRANSITION_LABELS[t]||t}</button>`).join('')}
         </div>
-        <div class="ths-v06-info">${clampedInfo}</div>
-        <button type="button" class="ths-v06-btn ths-v06-gold" data-act="tr-apply">Применить переход</button>
+        <div class="ths-v06-field-row"><label>Длительность</label><input type="range" data-el="tr-dur" min="${LIMITS.MIN_CLIP_MS}" max="${LIMITS.MAX_TRANSITION_MS}" step="50" value="${curDur}" ${curType==='cut'?'disabled':''}><span data-el="tr-dur-val" class="ths-v06-mono">${(curDur/1000).toFixed(2)}с</span></div>
+        <div class="ths-v06-info" data-el="tr-info"></div>
+        <div class="ths-v06-field-row"><button type="button" class="ths-v06-btn ths-v06-gold" data-act="tr-apply" style="flex:1">Применить</button>${st.timeline.clips.length>2?'<button type="button" class="ths-v06-btn" data-act="tr-apply-all">Ко всем склейкам</button>':''}</div>
+        <div class="ths-v06-info ths-v14-batch-warning" data-el="tr-batch-warning" hidden role="alert"><div data-el="tr-batch-message"></div><div class="ths-v06-field-row"><button type="button" class="ths-v06-btn ths-v06-gold" data-el="tr-confirm-all">Изменить тайминг</button><button type="button" class="ths-v06-btn" data-el="tr-cancel-all">Отмена</button></div></div>
       `);
-
-      const durInput = q('[data-el="tr-dur"]');
-      const durVal = q('[data-el="tr-dur-val"]');
-      container.querySelectorAll('[data-el="tr-types"] .ths-v06-choice').forEach(btn => {
-        btn.addEventListener('click', () => {
-          curType = btn.dataset.type;
-          container.querySelectorAll('[data-el="tr-types"] .ths-v06-choice').forEach(b => b.classList.toggle('active', b === btn));
-          durInput.disabled = curType === 'cut';
-        });
+      const previewCanvas=q('[data-el="tr-preview"]'),pCtx=previewCanvas.getContext('2d'),mediaApi=rootGlobal().ThsVideoMedia;
+      const posters=new Map();
+      for(const c of [prevItem.clip,item.clip]){
+        const url=uiState.mediaMeta.get(c.mediaId)?.posterUrl,img=url?new Image():null;
+        if(img)img.src=url;
+        const placeholder=document.createElement('canvas');placeholder.width=pw;placeholder.height=ph;const x=placeholder.getContext('2d');
+        const g=x.createLinearGradient(0,0,pw,ph);g.addColorStop(0,c.id===prevItem.clip.id?'#1e293b':'#3b2c17');g.addColorStop(1,'#0b1017');x.fillStyle=g;x.fillRect(0,0,pw,ph);x.fillStyle='#f5dfa7';x.font='600 14px system-ui';x.fillText(c.id===prevItem.clip.id?'Кадр A':'Кадр B',10,ph-16);
+        posters.set(c.id,{img,placeholder});
+      }
+      let previewLayout,cycleStart=performance.now(),rafId=0,batch=null,closed=false;
+      const durInput=q('[data-el="tr-dur"]'),durVal=q('[data-el="tr-dur-val"]'),pLabel=q('[data-el="tr-preview-label"]'),pDur=q('[data-el="tr-preview-dur"]'),warning=q('[data-el="tr-batch-warning"]');
+      const invalidateBatch=()=>{batch=null;warning.hidden=true};
+      function rebuild(){
+        invalidateBatch();
+        previewLayout=transitionPreviewLayout(timelineApi,prevItem.clip,item.clip,curType,curDur);cycleStart=performance.now();
+        const d=previewLayout.items[1].transitionDurationMs;
+        pLabel.textContent=TRANSITION_LABELS[curType]||curType;pDur.textContent=(d/1000).toFixed(2)+'с';
+        q('[data-el="tr-info"]').textContent=curType==='cut'?'Без перекрытия кадров.':`Запрос: ${(curDur/1000).toFixed(2)}с, фактическое перекрытие: ${(d/1000).toFixed(2)}с. Ограничение — половина каждого клипа.`;
+      }
+      function renderTransitionFrame(now){
+        if(closed)return;
+        const frame=transitionPreviewFrame(timelineApi,previewLayout,now-cycleStart);
+        pCtx.globalAlpha=1;pCtx.fillStyle='#000';pCtx.fillRect(0,0,pw,ph);
+        for(const layer of frame.layers){
+          const entry=posters.get(layer.id);if(!entry)continue;
+          const source=entry.img?.complete&&entry.img.naturalWidth?entry.img:entry.placeholder;
+          // The real editor uses the same compositor as native export. The
+          // standalone adapter preview lacks Media and falls back to posters.
+          if(mediaApi?.drawFrameLayer)mediaApi.drawFrameLayer(timelineApi,pCtx,source,pw,ph,layer);
+          else {pCtx.save();try{pCtx.globalAlpha=layer.opacity;pCtx.translate(layer.translateX*pw,(layer.translateY||0)*ph);pCtx.translate(pw/2,ph/2);if(layer.skewY)pCtx.transform(1,layer.skewY,0,1,0,0);pCtx.scale(layer.scaleX??1,layer.scaleY??1);pCtx.translate(-pw/2,-ph/2);pCtx.drawImage(source,0,0,pw,ph)}finally{pCtx.restore()}}
+        }
+        rafId=requestAnimationFrame(renderTransitionFrame);
+      }
+      rebuild();rafId=requestAnimationFrame(renderTransitionFrame);
+      sheetCleanup=()=>{closed=true;cancelAnimationFrame(rafId)};
+      container.querySelectorAll('[data-el="tr-types"] .ths-v06-choice').forEach(btn=>btn.addEventListener('click',()=>{
+        curType=btn.dataset.type;container.querySelectorAll('[data-el="tr-types"] .ths-v06-choice').forEach(b=>b.classList.toggle('active',b===btn));
+        durInput.disabled=curType==='cut';rebuild();
+      }));
+      durInput.addEventListener('input',()=>{curDur=Number(durInput.value);durVal.textContent=(curDur/1000).toFixed(2)+'с';rebuild()});
+      q('[data-act="tr-apply"]').addEventListener('click',()=>{
+        bridge.dispatch({type:'transition',id:clipId,transitionType:curType,durationMs:curType==='cut'?0:curDur});
+        closeSheet();showToast('Переход: '+TRANSITION_LABELS[curType]);
       });
-      durInput.addEventListener('input', () => {
-        curDur = Number(durInput.value);
-        durVal.textContent = `${(curDur / 1000).toFixed(2)}с`;
+      const applyBatch=(next,keptTiming=false)=>{bridge.replaceTimeline(next);closeSheet();showToast(keptTiming?'Переходы применены · тайминг сохранён · Undo':'Переходы применены · Undo доступен')};
+      const applyAllBtn=q('[data-act="tr-apply-all"]');
+      if(applyAllBtn)applyAllBtn.addEventListener('click',()=>{
+        try{
+          const raw=bridge.getState().timeline,plan=planBatchTransitions(timelineApi,raw,curType,curType==='cut'?0:curDur);
+          if(plan.preserved){applyBatch(plan.preserved,true);return}
+          if(!plan.changedTiming){applyBatch(plan.next);return}
+          batch={plan,base:JSON.stringify(raw)};
+          const {oldEnd,newEnd,tails}=plan,details=Object.entries({titles:'титры',audio:'аудио',marks:'выделения',overlays:'наложения'}).filter(([k])=>tails[k]).map(([k,l])=>l+': '+tails[k]);
+          q('[data-el="tr-batch-message"]').textContent=`Сохранить все склейки без изменения исходных видео невозможно. Длительность: ${fmtTime(oldEnd)} → ${fmtTime(newEnd)}. Позиции склеек изменятся, звук и титры останутся на прежних абсолютных позициях.${details.length?' Дополнительно обрежется конец: '+details.join(', ')+'.':''} Продолжить?`;
+          warning.hidden=false;warning.scrollIntoView({block:'nearest'});
+        }catch(e){showToast(e.message||'Не удалось рассчитать переходы')}
       });
-      q('[data-act="tr-apply"]').addEventListener('click', () => {
-        const dur = curType === 'cut' ? 0 : curDur;
-        bridge.dispatch({ type: 'transition', id: clipId, transitionType: curType, durationMs: dur });
-        closeSheet();
-        showToast(`Переход: ${TRANSITION_LABELS[curType]}${dur ? ` ${(dur / 1000).toFixed(2)}с` : ''}`);
-      });
+      q('[data-el="tr-cancel-all"]').onclick=invalidateBatch;
+      q('[data-el="tr-confirm-all"]').onclick=()=>{
+        try{if(!batch||batch.base!==JSON.stringify(bridge.getState().timeline))throw Error('Монтаж изменился; рассчитайте повторно');applyBatch(batch.plan.next)}catch(e){invalidateBatch();showToast(e.message)}
+      };
     }
 
     function openTrimSheet() {
@@ -697,38 +906,217 @@
     }
 
     const motionLabels={'none':'Без движения','zoom-in':'Плавное приближение','zoom-out':'Плавное отдаление','pan-left':'Панорама влево','pan-right':'Панорама вправо','pan-up':'Панорама вверх','pan-down':'Панорама вниз'};
-    function keyframePanel(frames){
-      return `<details class="ths-v06-keyframes" ${frames?'open':''}><summary>Ключевые кадры · анимация</summary>
-        <label><input type="checkbox" data-el="kf-enabled" ${frames?'checked':''}> Включить свою анимацию</label>
-        <div class="ths-v06-info">Время — % длительности клипа; X/Y — % экрана. Первые и последние кадры обязательны. Эффект виден и в экспорте.</div>
-        <div data-el="kf-rows"></div><button type="button" class="ths-v06-btn" data-el="kf-add">＋ Промежуточный кадр</button></details>`;
+    function keyframePanel(frames, withPreview = false){
+      const presetsHtml = KEYFRAME_PRESETS.map(p =>
+        `<button type="button" class="ths-v14-preset-chip" data-kf-preset="${p.id}">${p.label}</button>`
+      ).join('');
+      const previewHtml = withPreview ? `
+        <div class="ths-v14-kf-stage" data-el="kf-stage">
+          <canvas class="ths-v14-kf-canvas" data-el="kf-canvas" width="216" height="270"></canvas>
+          <div class="ths-v14-kf-scrubber">
+            <button type="button" class="ths-v06-btn ths-v06-icon" data-el="kf-play" title="Предпросмотр анимации">▶</button>
+            <input type="range" data-el="kf-scrub" min="0" max="100" step="1" value="0">
+            <span class="ths-v06-mono" data-el="kf-pct">0%</span>
+          </div>
+          <div class="ths-v14-kf-hint">Тяните кадр пальцем/мышью, чтобы сдвинуть X/Y выбранного ключевого кадра</div>
+        </div>` : '';
+      return `<details class="ths-v06-keyframes" ${frames?'open':''}><summary>◆ Ключевые кадры · анимация</summary>
+        <label class="ths-v14-check-row"><input type="checkbox" data-el="kf-enabled" ${frames?'checked':''}> Включить свою анимацию (видна в экспорте)</label>
+        <div class="ths-v14-kf-preset-row" data-el="kf-presets">${presetsHtml}</div>
+        ${previewHtml}
+        <div class="ths-v14-kf-tabs" data-el="kf-tabs"></div>
+        <div data-el="kf-rows"></div>
+        <button type="button" class="ths-v06-btn" data-el="kf-add" style="width:100%;">＋ Промежуточный кадр</button></details>`;
     }
-    function initKeyframes(initial){
-      const host=q('[data-el="kf-rows"]'),enable=q('[data-el="kf-enabled"]'),add=q('[data-el="kf-add"]');
-      const defaults=[{at:0,x:0,y:0,scale:1,rotation:0,opacity:1},{at:1,x:0,y:0,scale:1.15,rotation:0,opacity:1}];
-      let frames=(initial||defaults).map(f=>({...f}));
+    function initKeyframes(initial, previewOpts = null){
+      const host=q('[data-el="kf-rows"]'),tabs=q('[data-el="kf-tabs"]'),enable=q('[data-el="kf-enabled"]'),add=q('[data-el="kf-add"]');
+      const presetsWrap=q('[data-el="kf-presets"]');
+      const defaults=[{at:0,x:0,y:0,scale:1,rotation:0,opacity:1,easing:'smooth'},{at:1,x:0,y:0,scale:1.15,rotation:0,opacity:1,easing:'smooth'}];
+      let frames=(initial||defaults).map(f=>({easing:'smooth',...f}));
+      let activeIdx=0;
+      let previewProgress=0;
+      let playingLoop=false;
+      let rafId=0, loopStart=0;
+
+      const kfCanvas=q('[data-el="kf-canvas"]'),kfScrub=q('[data-el="kf-scrub"]'),kfPct=q('[data-el="kf-pct"]'),kfPlay=q('[data-el="kf-play"]');
+      let posterImg=null;
+      if(previewOpts?.posterUrl && typeof Image!=='undefined'){
+        posterImg=new Image();
+        posterImg.onload=()=>drawKfPreview();
+        posterImg.src=previewOpts.posterUrl;
+      }
+
       function read(){
         return [...host.children].map(row=>{
           const n=k=>{const v=row.querySelector('[data-k="'+k+'"]').value;return v.trim()===''?NaN:Number(v)};
           return {at:n('at')/100,x:n('x')/100,y:n('y')/100,scale:n('scale')/100,rotation:n('rotation'),opacity:n('opacity')/100,easing:row.querySelector('[data-k="easing"]').value};
         });
       }
+
+      function drawKfPreview(){
+        if(!kfCanvas)return;
+        const ctx=kfCanvas.getContext?.('2d');if(!ctx)return;
+        const w=kfCanvas.width,h=kfCanvas.height;
+        ctx.save();
+        const grad=ctx.createLinearGradient(0,0,w,h);
+        grad.addColorStop(0,'#1e292e');grad.addColorStop(.5,'#0b1117');grad.addColorStop(1,'#241e18');
+        ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);
+        // Subtle rule-of-thirds guides
+        ctx.strokeStyle='rgba(212,175,106,0.14)';ctx.lineWidth=1;
+        ctx.beginPath();ctx.moveTo(w/2,0);ctx.lineTo(w/2,h);ctx.moveTo(0,h/2);ctx.lineTo(w,h/2);ctx.stroke();
+
+        let safeFrames=frames;
+        try{
+          const live=read();
+          if(live.length>=2&&live.every((f,idx)=>Number.isFinite(f.at)&&(!idx||f.at>live[idx-1].at)))safeFrames=live;
+        }catch(_){}
+        const m=enable.checked?timelineApi.motionAt(safeFrames,previewProgress):{x:0,y:0,scale:1,rotation:0,opacity:1};
+        ctx.save();
+        ctx.globalAlpha=Math.max(0,Math.min(1,m.opacity));
+        ctx.translate(w/2+m.x*w,h/2+m.y*h);
+        ctx.rotate((m.rotation||0)*Math.PI/180);
+        ctx.scale(m.scale||1,m.scale||1);
+        ctx.translate(-w/2,-h/2);
+        if(posterImg&&posterImg.complete&&posterImg.naturalWidth>0){
+          const k=Math.min((w*0.84)/posterImg.naturalWidth,(h*0.84)/posterImg.naturalHeight);
+          const dw=posterImg.naturalWidth*k,dh=posterImg.naturalHeight*k;
+          ctx.drawImage(posterImg,(w-dw)/2,(h-dh)/2,dw,dh);
+          ctx.strokeStyle='rgba(212,175,106,0.7)';ctx.lineWidth=1.5;ctx.strokeRect((w-dw)/2,(h-dh)/2,dw,dh);
+        }else{
+          const bw=w*0.72,bh=h*0.64,bx=(w-bw)/2,by=(h-bh)/2;
+          ctx.fillStyle='#172030';ctx.fillRect(bx,by,bw,bh);
+          ctx.strokeStyle='#D4AF6A';ctx.lineWidth=2;ctx.strokeRect(bx,by,bw,bh);
+          ctx.fillStyle='#F5DFA7';ctx.font='700 13px Inter, system-ui, sans-serif';ctx.textAlign='center';
+          ctx.fillText('THS FRAME',w/2,h/2+4);
+        }
+        ctx.restore();
+        ctx.restore();
+      }
+
+      function stopLoop(){
+        playingLoop=false;
+        if(rafId){cancelAnimationFrame(rafId);rafId=0}
+        if(kfPlay)kfPlay.textContent='▶';
+      }
+
+      function tickLoop(now){
+        if(!playingLoop)return;
+        const p=((now-loopStart)%2200)/2200;
+        previewProgress=p;
+        if(kfScrub)kfScrub.value=String(Math.round(p*100));
+        if(kfPct)kfPct.textContent=`${Math.round(p*100)}%`;
+        drawKfPreview();
+        rafId=requestAnimationFrame(tickLoop);
+      }
+
+      if(kfPlay){
+        kfPlay.onclick=()=>{
+          if(playingLoop){stopLoop();return}
+          enable.checked=true;
+          playingLoop=true;
+          loopStart=(typeof performance!=='undefined'?performance.now():Date.now())-previewProgress*2200;
+          kfPlay.textContent='⏸';
+          rafId=requestAnimationFrame(tickLoop);
+        };
+      }
+      if(kfScrub){
+        kfScrub.oninput=()=>{
+          stopLoop();
+          previewProgress=Number(kfScrub.value)/100;
+          if(kfPct)kfPct.textContent=`${Math.round(previewProgress*100)}%`;
+          drawKfPreview();
+        };
+      }
+      if(kfCanvas){
+        kfCanvas.addEventListener('pointerdown',(e)=>{
+          e.preventDefault();stopLoop();enable.checked=true;
+          const rect=kfCanvas.getBoundingClientRect();
+          const startX=e.clientX,startY=e.clientY;
+          const cur=read();
+          const baseF=cur[activeIdx]||frames[activeIdx];
+          if(!baseF)return;
+          const origX=baseF.x||0,origY=baseF.y||0;
+          previewProgress=baseF.at;
+          if(kfScrub)kfScrub.value=String(Math.round(baseF.at*100));
+          if(kfPct)kfPct.textContent=`${Math.round(baseF.at*100)}%`;
+          const onMove=(ev)=>{
+            const dx=(ev.clientX-startX)/rect.width;
+            const dy=(ev.clientY-startY)/rect.height;
+            const nx=Math.max(-1,Math.min(1,origX+dx));
+            const ny=Math.max(-1,Math.min(1,origY+dy));
+            const row=host.children[activeIdx];
+            if(row){
+              const ix=row.querySelector('[data-k="x"]'),iy=row.querySelector('[data-k="y"]');
+              if(ix)ix.value=String(Math.round(nx*100));
+              if(iy)iy.value=String(Math.round(ny*100));
+            }
+            drawKfPreview();
+          };
+          const onUp=()=>{
+            window.removeEventListener('pointermove',onMove);
+            window.removeEventListener('pointerup',onUp);
+            window.removeEventListener('pointercancel',onUp);
+          };
+          window.addEventListener('pointermove',onMove);
+          window.addEventListener('pointerup',onUp);
+          window.addEventListener('pointercancel',onUp);
+        });
+      }
+
+      const prevCleanup=sheetCleanup;
+      sheetCleanup=()=>{stopLoop();if(typeof prevCleanup==='function')prevCleanup()};
+
+      function syncVisibleRow(){
+        [...host.children].forEach((row,idx)=>{row.classList.toggle('is-active',idx===activeIdx)});
+        if(tabs){
+          [...tabs.children].forEach((btn,idx)=>{btn.classList.toggle('active',idx===activeIdx)});
+        }
+        const f=frames[activeIdx];
+        if(f&&!playingLoop){
+          previewProgress=f.at;
+          if(kfScrub)kfScrub.value=String(Math.round(f.at*100));
+          if(kfPct)kfPct.textContent=`${Math.round(f.at*100)}%`;
+          drawKfPreview();
+        }
+      }
+
       function render(){
+        if(activeIdx>=frames.length)activeIdx=frames.length-1;
+        if(tabs){
+          tabs.innerHTML=frames.map((f,i)=>`<button type="button" class="ths-v14-kf-tab ${i===activeIdx?'active':''}" data-kf-tab="${i}">◆ ${i+1} <span>${Math.round(f.at*100)}%</span></button>`).join('');
+          tabs.querySelectorAll('[data-kf-tab]').forEach(btn=>btn.onclick=()=>{frames=read();activeIdx=Number(btn.dataset.kfTab);syncVisibleRow()});
+        }
         host.innerHTML=frames.map((f,i)=>{
           const field=(k,label,val,min,max,step=1,locked=false)=>`<label>${label}<input data-k="${k}" type="number" min="${min}" max="${max}" step="${step}" value="${+val.toFixed(3)}" ${locked?'readonly':''}></label>`;
-          return `<div class="ths-v06-keyframe-row"><strong>Кадр ${i+1}</strong>
+          return `<div class="ths-v06-keyframe-row ${i===activeIdx?'is-active':''}"><strong>Кадр ${i+1} · ${Math.round(f.at*100)}%</strong>
             ${field('at','Время %',f.at*100,0,100,.1,i===0||i===frames.length-1)}${field('x','X %',f.x*100,-100,100)}${field('y','Y %',f.y*100,-100,100)}
             ${field('scale','Масштаб %',f.scale*100,10,300)}${field('rotation','Поворот °',f.rotation,-360,360)}${field('opacity','Видимость %',f.opacity*100,0,100)}
             <label>Плавность<select data-k="easing">${Object.entries({smooth:'Плавно',linear:'Линейно','ease-in':'Разгон','ease-out':'Замедление'}).map(([v,l])=>`<option value="${v}" ${(f.easing||'smooth')===v?'selected':''}>${l}</option>`).join('')}</select></label>
-            ${i>0&&i<frames.length-1?`<button type="button" class="ths-v06-btn" data-k-remove="${i}">Удалить кадр</button>`:''}</div>`;
+            ${i>0&&i<frames.length-1?`<button type="button" class="ths-v06-btn ths-v06-danger" data-k-remove="${i}">Удалить кадр</button>`:''}</div>`;
         }).join('');
-        host.querySelectorAll('[data-k-remove]').forEach(btn=>btn.onclick=()=>{frames=read();frames.splice(Number(btn.dataset.kRemove),1);render()});
+        host.querySelectorAll('input,select').forEach(inp=>inp.addEventListener('input',()=>{enable.checked=true;drawKfPreview()}));
+        host.querySelectorAll('[data-k-remove]').forEach(btn=>btn.onclick=()=>{frames=read();const idx=Number(btn.dataset.kRemove);frames.splice(idx,1);activeIdx=Math.max(0,idx-1);render()});
         add.disabled=frames.length>=8;
+        drawKfPreview();
       }
+
+      if(presetsWrap){
+        presetsWrap.querySelectorAll('[data-kf-preset]').forEach(btn=>btn.onclick=()=>{
+          const preset=KEYFRAME_PRESETS.find(p=>p.id===btn.dataset.kfPreset);
+          if(!preset)return;
+          frames=preset.frames.map(f=>({...f}));
+          activeIdx=0;enable.checked=true;
+          render();
+          if(kfPlay&&!playingLoop)kfPlay.click();
+          showToast(`Пресет: ${preset.label}`);
+        });
+      }
+
       add.onclick=()=>{try{frames=read();let i=1;for(let j=2;j<frames.length;j++)if(frames[j].at-frames[j-1].at>frames[i].at-frames[i-1].at)i=j;
         const at=(frames[i-1].at+frames[i].at)/2;if(!Number.isFinite(at))throw Error('Проверьте время ключевых кадров');
-        const f=timelineApi.motionAt(frames,at);frames.splice(i,0,{...f,at,easing:'smooth'});enable.checked=true;render();
+        const f=timelineApi.motionAt(frames,at);frames.splice(i,0,{...f,at,easing:'smooth'});activeIdx=i;enable.checked=true;render();
       }catch(e){showToast(e.message)}};
+      enable.onchange=()=>drawKfPreview();
       render();return ()=>enable.checked?read():undefined;
     }
     function openVisualSheet(){
@@ -742,10 +1130,10 @@
         <label class="ths-v06-label">Движение <select class="ths-v06-select" data-el="visual-motion">${opts(Object.keys(motionLabels),current.motion,motionLabels)}</select></label>
         <label class="ths-v06-label">Цвет <select class="ths-v06-select" data-el="visual-filter" ${filterSupport?'':'disabled'}>${opts(['none','warm','cool','mono','vivid'],current.filter||'none',{none:'Оригинал',warm:'Тёплый',cool:'Холодный',mono:'Чёрно-белый',vivid:'Контраст и насыщенность'})}</select></label>
         ${c.kind==='video'?`<label class="ths-v06-label">Скорость <select class="ths-v06-select" data-el="visual-speed">${[.5,.75,1,1.25,1.5,2].map(v=>`<option value="${v}" ${v===(c.speed||1)?'selected':''}>${v}×</option>`).join('')}</select></label>`:''}
-        ${keyframePanel(current.keyframes)}
+        ${keyframePanel(current.keyframes, true)}
         <div class="ths-v06-field-row"><button class="ths-v06-btn ths-v06-gold" type="button" data-act="visual-apply">Применить</button><button class="ths-v06-btn" type="button" data-act="visual-reset">Сбросить</button></div>
       `);
-      const collectKeyframes=initKeyframes(current.keyframes);
+      const collectKeyframes=initKeyframes(current.keyframes, { posterUrl: uiState.mediaMeta.get(c.mediaId)?.posterUrl });
       q('[data-act="visual-apply"]').onclick=()=>{try{const visual={fit:q('[data-el="visual-fit"]').value,motion:q('[data-el="visual-motion"]').value,filter:filterSupport?q('[data-el="visual-filter"]').value:'none',background:q('[data-el="visual-bg"]').value,keyframes:collectKeyframes()},speed=c.kind==='video'?Number(q('[data-el="visual-speed"]').value):undefined;
        let t=timelineApi.setVisual(bridge.getState().timeline,c.id,visual);if(speed!==undefined)t=timelineApi.setSpeed(t,c.id,speed);
        const st=bridge.dispatch({type:'clipSettings',id:c.id,visual,speed});const current=st.layout.items.find(x=>x.clip.id===c.id);closeSheet();bridge.seek(Math.min(current.endMs-1,current.startMs+Math.floor((current.endMs-current.startMs)/2)));showToast('Настройки кадра применены')}catch(e){showToast(e.message)}};
@@ -896,6 +1284,7 @@
         <button type="button" class="ths-v06-btn" data-act="overlay-list">Слои и наложения</button><button type="button" class="ths-v06-btn" data-act="mark-list">Прожектор и указка</button>
         <button type="button" class="ths-v06-btn" data-act="captions">Субтитры SRT / текст</button>
         <button type="button" class="ths-v06-btn" data-act="templates">Шаблоны Reels / TikTok</button>
+        <button type="button" class="ths-v06-btn" data-act="shortcuts-help">⌨ Горячие клавиши</button>
        </div>`);
     }
     async function addOverlay(file,role='pip'){
@@ -974,6 +1363,8 @@
          if(q('[data-el="beat-result"]')!==status||q('[data-el="sheet-backdrop"]').hidden)return;
          if(JSON.stringify(bridge.getState().timeline)!==base)throw Error('Монтаж изменился; рассчитайте повторно');
          const beats=[...new Set(result.beats.map(x=>x+a.startMs))].sort((a,b)=>a-b);
+         uiState.beatGrid={bpm:result.bpm,beats,trackId:a.id,sourceKey:beatSourceKey(state,a.id)};uiState.beatRevision++;
+         render(bridge.getState());
          plan=timelineApi.snapToBeats(state.timeline,beats);
          status.textContent=`≈ ${result.bpm} BPM · сдвигов: ${plan.moved}, уже в ритме: ${plan.matched}, пропущено: ${plan.skipped}. Анализ: ${Math.round(result.analysedMs/1000)} с.`;
          apply.disabled=plan.moved===0;
@@ -1172,6 +1563,7 @@
         <div class="ths-v06-info">
           <div>Формат: <strong>${uiState.aspect}</strong> · Длина: <strong>${fmtTime(st.layout.durationMs)}</strong></div>
           <div style="margin-top:4px;">Кодек: <strong data-el="exp-codec">${caps.socialSupported?'H.264 + AAC (проверка файла)':formatLabel}</strong></div>
+          <div class="ths-v14-progress-track" data-el="exp-progress-track" hidden><div class="ths-v14-progress-fill" data-el="exp-progress-fill" style="width:0%"></div></div>
           <div data-el="exp-progress-line" style="margin-top:6px;color:var(--gold-light);" hidden></div>
         </div>
         <div class="ths-v06-field-row">
@@ -1205,6 +1597,10 @@
         resRow.hidden = true;
         progLine.hidden = false;
         progLine.textContent = 'Подготовка экспорта…';
+        const pTrack = q('[data-el="exp-progress-track"]');
+        const pFill = q('[data-el="exp-progress-fill"]');
+        if (pTrack) pTrack.hidden = false;
+        if (pFill) pFill.style.width = '4%';
 
         try {
           const result = await bridge.exportVideo({
@@ -1219,7 +1615,8 @@
             throw new Error('Экспорт вернул пустой файл');
           }
           uiState.lastExport = result;
-          progLine.textContent = `Готово: ${result.filename} (${(result.blob.size / (1024 * 1024)).toFixed(2)} МБ)${result.verifiedCodec?' · '+result.verifiedCodec+' подтверждены':''}`;
+          if (pFill) pFill.style.width = '100%';
+          progLine.textContent = `✅ Готово: ${result.filename} (${(result.blob.size / (1024 * 1024)).toFixed(2)} МБ)${result.verifiedCodec?' · '+result.verifiedCodec+' подтверждены':''}`;
           resRow.hidden = false;
         } catch (err) {
           progLine.textContent = err?.name === 'AbortError' ? 'Экспорт отменён' : (err?.message || 'Ошибка экспорта');
@@ -1397,6 +1794,25 @@
         showToast(next?'Безопасные зоны Reels/TikTok: ВКЛ':'Безопасные зоны: ВЫКЛ');
       } else if(act==='beat-sync'){
         openBeatSync();
+      } else if(act==='clear-beats'){
+        uiState.beatGrid=null;uiState.beatRevision++;
+        render(bridge.getState());
+        showToast('Сетка битов скрыта');
+      } else if(act==='shortcuts-help'){
+        openSheet('Горячие клавиши (ПК / ноутбук)', `
+          <div class="ths-v14-shortcuts-grid">
+            <div><kbd>Space</kbd><span>Старт / Пауза</span></div>
+            <div><kbd>←</kbd> / <kbd>→</kbd><span>Кадр ±0.1с (с Shift ±1с)</span></div>
+            <div><kbd>S</kbd><span>Разделить клип в точке ползунка</span></div>
+            <div><kbd>Ctrl+Z</kbd><span>Отменить действие</span></div>
+            <div><kbd>Ctrl+Shift+Z</kbd><span>Повторить действие</span></div>
+            <div><kbd>Delete</kbd><span>Удалить выбранный клип</span></div>
+            <div><kbd>Home</kbd> / <kbd>0</kbd><span>Перейти в начало</span></div>
+            <div><kbd>Ctrl + Колесо</kbd><span>Масштаб таймлайна</span></div>
+            <div><kbd>Esc</kbd><span>Закрыть окно</span></div>
+          </div>
+          <div class="ths-v06-info">Также можно перетаскивать видео, фото и MP3/WAV прямо в окно студии.</div>
+        `);
       } else if(act==='fit-voice'){
         try{
           const st=bridge.getState();
@@ -1411,6 +1827,7 @@
       } else if (act === 'new-montage') {
         if((st.timeline.clips.length||audioClips(st).length||titleClips(st).length||overlays(st).length||marks(st).length)&&!confirm('Создать новый пустой монтаж? Сохраните ZIP, если хотите оставить копию.'))return;
         bridge.pause();
+        uiState.beatGrid=null;uiState.beatRevision++;
         if (typeof options.onNewMontage === 'function') options.onNewMontage();
         else {
           for(const m of [...marks(st)])bridge.dispatch({type:'removeMark',id:m.id});
@@ -1421,6 +1838,7 @@
             bridge.dispatch({ type: 'remove', id: c.id });
           }
         }
+        render(bridge.getState());
         showToast('Создан новый монтаж');
       } else if (act === 'split') {
         const sp = computeSplitTarget(st);
@@ -1483,21 +1901,139 @@
         uiState.frameMessage = event.message || '';
         render(bridge.getState());
       } else if (event.type === 'export-progress') {
+        const pct = Math.max(0, Math.min(100, Math.round((event.progress || 0) * 100)));
         const line = q('[data-el="exp-progress-line"]');
+        const fill = q('[data-el="exp-progress-fill"]');
+        if (fill) fill.style.width = `${pct}%`;
         if (line && !line.hidden) {
-          line.textContent = `${event.stage || 'Экспорт'}: ${Math.round((event.progress || 0) * 100)}%`;
+          line.textContent = `${event.stage || 'Экспорт'}: ${pct}%`;
         }
       } else if (event.type === 'error') {
         showToast(event.message || 'Ошибка операции');
       }
     });
 
+    // Tap on main preview canvas toggles Play / Pause
+    canvasEl.addEventListener('click', () => {
+      const st = bridge.getState();
+      if (!st.layout.durationMs) return;
+      if (st.status === 'playing') bridge.pause();
+      else bridge.play();
+    });
+
+    // Ctrl/Meta + Wheel zoom on timeline
+    const tlScrollEl = q('[data-el="timeline-scroll"]');
+    const onTimelineWheel = (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 16 : -16;
+        uiState.pxPerSec = Math.max(28, Math.min(180, uiState.pxPerSec + delta));
+        render(bridge.getState());
+      }
+    };
+    tlScrollEl?.addEventListener('wheel', onTimelineWheel, { passive: false });
+
+    // Drag-and-drop media import directly onto the montage stage
+    let dragDepth = 0;
+    const dropOverlay = q('[data-el="drop-overlay"]');
+    const isFileDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    const onDragEnter = (e) => {
+      if (uiState.mode !== 'montage' || !isFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      if (dropOverlay) dropOverlay.hidden = false;
+    };
+    const onDragOver = (e) => {
+      if (uiState.mode !== 'montage' || !isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (e) => {
+      if (!isFileDrag(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+    };
+    const onDrop = async (e) => {
+      if (uiState.mode !== 'montage' || !isFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      if (dropOverlay) dropOverlay.hidden = true;
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      const visualFiles = files.filter(f => f.type.startsWith('video/') || f.type.startsWith('image/'));
+      const audioFiles = files.filter(f => f.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(f.name));
+      if (visualFiles.length) {
+        pendingInsertMode = 'end';
+        await handleFileImport(visualFiles);
+      }
+      for (const af of audioFiles) {
+        try { await addExternalAudio(af); } catch (err) { showToast(err?.message || `Не удалось добавить ${af.name}`); }
+      }
+    };
+    container.addEventListener('dragenter', onDragEnter);
+    container.addEventListener('dragover', onDragOver);
+    container.addEventListener('dragleave', onDragLeave);
+    container.addEventListener('drop', onDrop);
+
+    // Desktop keyboard shortcuts (safely ignored in form fields & script mode)
+    const onKeyDown = (e) => {
+      if (uiState.mode !== 'montage') return;
+      const tag = e.target?.tagName;
+      const sheetOpen = !q('[data-el="sheet-backdrop"]').hidden;
+      if (e.key === 'Escape' && sheetOpen) {
+        e.preventDefault();
+        closeSheet();
+        return;
+      }
+      if (sheetOpen||tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||e.target?.isContentEditable) return;
+      const st = bridge.getState();
+      if (e.code === 'Space') {
+        if (!st.layout.durationMs) return;
+        e.preventDefault();
+        if (st.status === 'playing') bridge.pause();
+        else bridge.play();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        bridge.pause();
+        bridge.dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        bridge.pause();
+        bridge.dispatch({ type: 'redo' });
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (!st.layout.durationMs) return;
+        e.preventDefault();
+        bridge.pause();
+        const step = e.shiftKey ? 1000 : 100;
+        const delta = e.key === 'ArrowRight' ? step : -step;
+        bridge.seek(Math.max(0, Math.min(st.layout.durationMs, Math.round(st.playheadMs + delta))));
+      } else if (e.key === 'Home' || e.key === '0') {
+        if (!st.layout.durationMs) return;
+        e.preventDefault();
+        bridge.pause();
+        bridge.seek(0);
+      } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const sp = computeSplitTarget(st);
+        if (!sp) return;
+        e.preventDefault();
+        const newId = nextClipId();
+        bridge.dispatch({ type: 'split', id: sp.id, sourceMs: sp.sourceMs, newId });
+        bridge.select(newId);
+        showToast(`Разделено на ${(sp.sourceMs / 1000).toFixed(2)}с`);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && st.selectedClipId) {
+        e.preventDefault();
+        bridge.dispatch({ type: 'remove', id: st.selectedClipId });
+        showToast('Клип удалён с таймлайна (исходник сохранён)');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
     // Initial render
     render(bridge.getState());
 
     return {
       registerMediaMeta,
-      replaceMediaMeta(items){for(const url of posterUrls.values())URL.revokeObjectURL(url);posterUrls.clear();uiState.mediaMeta.clear();mediaRev++;for(const item of items)registerMediaMeta(item,item.name);render(bridge.getState())},
+      replaceMediaMeta(items){uiState.beatGrid=null;uiState.beatRevision++;for(const url of posterUrls.values())URL.revokeObjectURL(url);posterUrls.clear();uiState.mediaMeta.clear();mediaRev++;for(const item of items)registerMediaMeta(item,item.name);render(bridge.getState())},
       getAspect:()=>uiState.aspect,
       getCanvas: () => canvasEl,
       setAspect: (aspect) => {
@@ -1533,6 +2069,13 @@
         }
       },
       destroy() {
+        if (typeof sheetCleanup === 'function') { try { sheetCleanup(); } catch (_) {} sheetCleanup = null; }
+        window.removeEventListener('keydown', onKeyDown);
+        tlScrollEl?.removeEventListener('wheel', onTimelineWheel);
+        container.removeEventListener('dragenter', onDragEnter);
+        container.removeEventListener('dragover', onDragOver);
+        container.removeEventListener('dragleave', onDragLeave);
+        container.removeEventListener('drop', onDrop);
         cancelVoice();document.removeEventListener('visibilitychange',cancelHiddenVoice);
         unsubscribePersistence?.();
         unsubscribePersistence = null;
@@ -1550,5 +2093,5 @@
     return typeof globalThis !== 'undefined' ? globalThis : window;
   }
 
-  return Object.freeze({ mount, fmtTime, TRANSITION_LABELS });
+  return Object.freeze({ mount, fmtTime, TRANSITION_LABELS, TRANSITION_SHORT, KEYFRAME_PRESETS, beatSourceKey, planBatchTransitions, transitionPreviewLayout, transitionPreviewFrame });
 });
